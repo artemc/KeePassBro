@@ -22,6 +22,7 @@ import threading
 import time
 
 from keepassbro import audit as audit_module
+from keepassbro import origin
 from keepassbro import runner as runner_module
 from keepassbro.grants import Grants
 from keepassbro.leftovers import RUN_ID_NAME, stop_marked
@@ -738,6 +739,8 @@ class Broker:
         elif self._waiting.acquire(blocking=False):
             self._local.shown = True
             try:
+                prompt_request["agent"] = origin.agent_name(pid)
+                prompt_request["place"] = origin.place(cwd)
                 decision = self.prompter.ask(prompt_request)
             finally:
                 self._waiting.release()

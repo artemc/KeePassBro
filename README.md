@@ -35,7 +35,10 @@ only, and never shows up in the agent's output.
 - While a question waits, the window or tab title blinks between `[?] KeePassBro`
   and `[ ] KeePassBro`. Otherwise it is `KeePassBro`, and the previous title comes
   back when the broker stops.
-- The question shows only what the decision needs: the secret, the command and
+- The first line of the question says who asks and from where:
+  `Claude [project/branch] asks to use a secret`. Outside Git it shows the
+  directory. This is a hint, not a check: a program running as you can fake it.
+- Below it is only what the decision needs: the secret, the command and
   the reason. Anything unusual is added in color: `RUNS AS ROOT`, a script that
   changed since the last approval, a program the agent can replace, variables
   passed with `--env` (except your own `HOME`).

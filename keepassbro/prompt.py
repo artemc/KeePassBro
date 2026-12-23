@@ -127,7 +127,8 @@ class Prompter:
     executable path), ``why``, ``env`` (the requested variable-to-reference
     mapping), ``pass_env`` (the explicitly forwarded environment variables),
     ``argv`` (the exact command argument vector), and an optional
-    ``request_number`` used to label the prompt and its status lines. An
+    ``request_number`` used to label the prompt and its status lines. Optional
+    ``agent`` and ``place`` say in the header who asks and from where. An
     optional ``script`` (a ``keepassbro.script.Script``) is described in the
     question and shown in full by the answer ``v``. Content other than that
     approved last time for the same path is marked. ``hour_allowed=False``
@@ -974,16 +975,11 @@ class Prompter:
     def _render(self, request):
         """Return the question: only what the decision needs, most important first.
 
-        Where the request comes from is shown by ``v``; anything unusual or
-        dangerous stays here.
+        The header names the agent, project and branch; the rest of where the
+        request comes from is shown by ``v``. Anything unusual or dangerous
+        stays here.
         """
-        title = f"  #{request.get('request_number', self._count)}"
-        stamp = datetime.now().strftime("%H:%M")
-        gap = max(self._width() - len(title) - len(stamp), 1)
-        header = [
-            "",
-            self._paint(title, _HEADER) + " " * gap + self._paint(stamp, _DIM),
-        ]
+        header = ["", *self._header_lines(request)]
         choices = _CHOICES
         if self._hour_offered(request):
             choices += (_HOUR_CHOICE,)
@@ -1003,6 +999,35 @@ class Prompter:
             # secrets and the command there with long text elsewhere.
             blocks.reverse()
         return "\n".join([*header, *blocks[0], *blocks[1], *answer])
+
+    def _header_lines(self, request):
+        """Say who asks for what; the number and time are on the right."""
+        width = self._width()
+        agent = self._safe_text(request.get("agent") or "An agent")
+        count = len(request["env"])
+        action = f"asks to use {'a secret' if count == 1 else f'{count} secrets'}"
+        place = self._safe_text(request.get("place") or "")
+        # The place is chosen by the agent and must not imitate the rest.
+        place = place.replace("[", "(").replace("]", ")")
+        if place:
+            room = width - 2 - self._display_width(f"{agent} [] {action}")
+            if self._display_width(place) > room:
+                tail = max((room - 3) // 2, 1)
+                head = max(room - 3 - tail, 1)
+                place = (
+                    self._take_columns(place, head)
+                    + "..."
+                    + self._tail_columns(place, tail)
+                )
+            place = f" [{place}]"
+        title = f"  {agent}{place} {action}"
+        stamp = datetime.now().strftime("%H:%M")
+        query = f"Query #{request.get('request_number', self._count)}  {stamp}"
+        gap = width - self._display_width(title) - len(query)
+        title = self._paint(title, _HEADER)
+        if gap >= 2:
+            return [title + " " * gap + self._paint(query, _DIM)]
+        return [title, " " * (width - len(query)) + self._paint(query, _DIM)]
 
     def _main_lines(self, request):
         """Secrets, command and what is unusual about them."""
