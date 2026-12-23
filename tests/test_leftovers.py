@@ -13,9 +13,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, cli, leftovers
-from passbro.leftovers import RUN_ID_NAME, stop_marked
-from passbro.runner import Result
+from keepassbro import broker, cli, leftovers
+from keepassbro.leftovers import RUN_ID_NAME, stop_marked
+from keepassbro.runner import Result
 
 
 _REFERENCE = "service/token/password"

@@ -1,7 +1,7 @@
 import threading
 import unittest
 
-from passbro.grants import Grants
+from keepassbro.grants import Grants
 
 
 class GrantsTests(unittest.TestCase):

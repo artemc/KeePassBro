@@ -21,14 +21,14 @@ import secrets
 import subprocess
 import time
 
-from passbro.leftovers import Outcome
+from keepassbro.leftovers import Outcome
 
 HOME = "/root"
 _AS_ROOT = ("/usr/bin/sudo", "-n", "--")
 _MANAGER = ("--system",)
 _SCOPES = Path("/sys/fs/cgroup/system.slice")
 _ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
-_GATE_NAME = "passbro-may-start"
+_GATE_NAME = "keepassbro-may-start"
 _STATE_ROOM = 128
 _SPARE_SECONDS = 30
 _TERM_SECONDS = 1
@@ -78,7 +78,7 @@ tell("started")
 try:
     os.execve(start["executable"], sys.argv[1:], start["env"])
 except OSError as error:
-    print("passbro: cannot start the command:", error.strerror, file=sys.stderr)
+    print("keepassbro: cannot start the command:", error.strerror, file=sys.stderr)
     sys.exit(126)
 """
 
@@ -87,9 +87,9 @@ class RootRun:
     """One command to be run as root; ``directory`` belongs to this run."""
 
     def __init__(self, run_id, directory):
-        self.unit = f"passbro-{run_id}.scope"
+        self.unit = f"keepassbro-{run_id}.scope"
         self.gate = os.path.join(directory, _GATE_NAME)
-        self._token = f"passbro-{secrets.token_hex(16)}-"
+        self._token = f"keepassbro-{secrets.token_hex(16)}-"
         # "started", "changed", "cancelled", or None if the starter did not run.
         self.state = None
         self._ended = False
@@ -119,7 +119,7 @@ class RootRun:
             "--quiet",
             "--collect",
             f"--unit={self.unit}",
-            "--description=passbro run --root",
+            "--description=keepassbro run --root",
             # In case the broker is killed and cannot stop the command itself.
             f"--property=RuntimeMaxSec={math.ceil(timeout) + _SPARE_SECONDS}",
             "--",
@@ -130,7 +130,7 @@ class RootRun:
             _STARTER,
             *argv,
         )
-        with open(os.memfd_create("passbro", os.MFD_CLOEXEC), "w+b") as source:
+        with open(os.memfd_create("keepassbro", os.MFD_CLOEXEC), "w+b") as source:
             source.write(json.dumps(payload).encode("ascii"))
             source.seek(0)
             try:

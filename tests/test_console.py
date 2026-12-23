@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from passbro import audit
-from passbro.console import Console
-from passbro.grants import Grants
-from passbro.prompt import Prompter
+from keepassbro import audit
+from keepassbro.console import Console
+from keepassbro.grants import Grants
+from keepassbro.prompt import Prompter
 
 
 class _Clock:

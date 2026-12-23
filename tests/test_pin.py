@@ -13,14 +13,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, cli, term
-from passbro.audit import Audit
-from passbro.console import Console
-from passbro.grants import Grants
-from passbro.prompt import DECISION_TEXT, IDLE_TITLE, QUESTION_TITLES
-from passbro.prompt import Pin, Prompter, valid_pin
-from passbro.term import set_title
-from passbro.vault import Vault
+from keepassbro import broker, cli, term
+from keepassbro.audit import Audit
+from keepassbro.console import Console
+from keepassbro.grants import Grants
+from keepassbro.prompt import DECISION_TEXT, IDLE_TITLE, QUESTION_TITLES
+from keepassbro.prompt import Pin, Prompter, valid_pin
+from keepassbro.term import set_title
+from keepassbro.vault import Vault
 from tests.agent_terminal import PASSWORD as _PASSWORD, PIN as _PIN
 from tests.agent_terminal import Terminal as _Terminal
 from tests.make_fake_db import make
@@ -63,7 +63,7 @@ class PinTests(unittest.TestCase):
 
 def _without_pause(test):
     """Ask consecutive questions at once; the pause has its own tests."""
-    change = patch("passbro.prompt._FOLLOW_UP_PAUSE_SECONDS", 0)
+    change = patch("keepassbro.prompt._FOLLOW_UP_PAUSE_SECONDS", 0)
     change.start()
     test.addCleanup(change.stop)
 
@@ -116,7 +116,7 @@ class PinPromptTests(unittest.TestCase):
 
     def test_title_blinks_while_a_question_waits(self):
         with patch.dict(os.environ, {"TERM": "xterm"}):
-            with patch("passbro.prompt._BLINK_SECONDS", 0.05):
+            with patch("keepassbro.prompt._BLINK_SECONDS", 0.05):
                 result = []
                 thread = threading.Thread(
                     target=lambda: result.append(self.prompter.ask(_REQUEST)), daemon=True
@@ -132,13 +132,13 @@ class PinPromptTests(unittest.TestCase):
         self.assertEqual(result, ["once"])
         self.terminal.wait(f"\x1b]0;{IDLE_TITLE}\x1b\\")
         last = self.terminal.screen.rindex("\x1b]0;")
-        self.assertTrue(self.terminal.screen[last:].startswith("\x1b]0;passbro\x1b"))
+        self.assertTrue(self.terminal.screen[last:].startswith("\x1b]0;keepassbro\x1b"))
         self.assertEqual(self.terminal.screen.count("\a"), 1)
 
     def test_blinking_does_not_extend_the_timeout(self):
         self.prompter.timeout = 0.3
         started = time.monotonic()
-        with patch("passbro.prompt._BLINK_SECONDS", 0.05):
+        with patch("keepassbro.prompt._BLINK_SECONDS", 0.05):
             self.assertEqual(self.prompter.ask(_REQUEST), "timeout")
         self.assertLess(time.monotonic() - started, 2)
 
@@ -321,7 +321,7 @@ class FollowUpPauseTests(unittest.TestCase):
 
     def test_pause_follows_a_timeout_and_does_not_shorten_the_answer_time(self):
         self.prompter.timeout = 0.05
-        with patch("passbro.prompt._FOLLOW_UP_PAUSE_SECONDS", 0.6):
+        with patch("keepassbro.prompt._FOLLOW_UP_PAUSE_SECONDS", 0.6):
             self.assertEqual(self.prompter.ask(_REQUEST), "timeout")
             self.prompter.timeout = 0.4
             started = time.monotonic()
@@ -331,7 +331,7 @@ class FollowUpPauseTests(unittest.TestCase):
 
     def test_first_and_late_questions_are_not_delayed(self):
         self.prompter.timeout = 0.01
-        with patch("passbro.prompt.time.sleep") as pause:
+        with patch("keepassbro.prompt.time.sleep") as pause:
             self.prompter.ask(_REQUEST)
             pause.assert_not_called()
             self.prompter._last_question_ended_at -= 3
@@ -431,7 +431,7 @@ class LockedBrokerTests(unittest.TestCase):
         }
 
     def _runner(self, argv, **_kwargs):
-        from passbro.runner import Result
+        from keepassbro.runner import Result
 
         self.runs.append(argv)
         return Result(exit=0, stdout=b"", stderr=b"", truncated=False, timed_out=False)
@@ -541,7 +541,7 @@ class LockedBrokerTests(unittest.TestCase):
 
     def test_unlock_failure_to_open_the_database_keeps_the_lock(self):
         self._lock()
-        with patch("passbro.cli._open_vault", side_effect=OSError):
+        with patch("keepassbro.cli._open_vault", side_effect=OSError):
             self._type_password(_PASSWORD)
         self.assertTrue(self.prompter.locked)
         self.assertIn("could not be checked", self.output.getvalue())
@@ -561,7 +561,7 @@ class LockedBrokerTests(unittest.TestCase):
 class ChoosePinTests(unittest.TestCase):
     def _choose(self, *typed):
         stderr = io.StringIO()
-        with patch("passbro.cli.getpass", side_effect=typed), patch("sys.stderr", stderr):
+        with patch("keepassbro.cli.getpass", side_effect=typed), patch("sys.stderr", stderr):
             try:
                 return cli._choose_pin(), stderr.getvalue()
             except RuntimeError as error:

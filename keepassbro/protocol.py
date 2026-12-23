@@ -1,4 +1,4 @@
-"""passbro broker protocol.
+"""keepassbro broker protocol.
 
 Each AF_UNIX stream connection carries one UTF-8 JSON object terminated by a
 newline. The server returns one UTF-8 JSON object and closes the connection.
@@ -22,7 +22,7 @@ path exists. A client may pass ``HOME`` explicitly with ``pass_env``; the value
 is shown to the owner, and the agent can change it. For each approved run, the
 broker creates a 0700 temporary directory for ``TMPDIR`` and removes it when
 the run finishes. Since the requester has the same uid, it can observe the
-temporary path and race writes there before exec. ``PASSBRO_RUN_ID`` is a random
+temporary path and race writes there before exec. ``KEEPASSBRO_RUN_ID`` is a random
 value for each run; a request cannot set it. When the command ends, or the
 broker stops, processes that still have this value in their environment get
 SIGTERM, and SIGKILL after a second. A process that only holds the output of an
@@ -95,7 +95,7 @@ A script file is an executable with a shebang line or the file argument of
 options from a short list of harmless ones. The question and the ``v`` view use
 one snapshot of its content, and an hour grant is bound to its path and
 SHA-256. An hour grant is not offered if
-an entry of the request has the KeePass tag ``passbro-once``, or if an interpreter may run other code: with
+an entry of the request has the KeePass tag ``keepassbro-once``, or if an interpreter may run other code: with
 ``sh -c`` or ``python3 -m``, a script over 1 MiB, a script path through ``/proc``
 or ``/dev``, an interpreter given by a path outside the fixed ``PATH`` (a Python
 virtual environment, for example), a shebang line with other than a known

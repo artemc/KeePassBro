@@ -177,7 +177,7 @@ def _write_control(stream, sequence):
 
 
 def set_title(stream, title):
-    """Set the window or tab title. ``title`` must be a constant of passbro."""
+    """Set the window or tab title. ``title`` must be a constant of keepassbro."""
     if _has_title(stream):
         _write_control(stream, f"\x1b]0;{title}\x1b\\")
 

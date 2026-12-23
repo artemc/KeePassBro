@@ -1,4 +1,4 @@
-"""How ``passbro agent`` stops: signals, terminal mode, running commands."""
+"""How ``keepassbro agent`` stops: signals, terminal mode, running commands."""
 
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import textwrap
 import time
 import unittest
 
-from passbro import cli
+from keepassbro import cli
 from tests.agent_terminal import PIN, AgentTerminalCase
 
 
@@ -44,7 +44,7 @@ class AgentStopTests(AgentTerminalCase):
             sys.executable,
             "-c",
             "import sys\n"
-            "from passbro import broker, cli\n"
+            "from keepassbro import broker, cli\n"
             "broker.Broker.shutdown = lambda self: True\n"
             "sys.exit(cli.main(sys.argv[1:]))\n",
             "agent",
@@ -67,7 +67,7 @@ class AgentStopTests(AgentTerminalCase):
             sys.executable,
             "-c",
             "import os, signal, sys\n"
-            "from passbro import cli\n"
+            "from keepassbro import cli\n"
             "def term():\n"
             "    os.kill(os.getpid(), signal.SIGTERM)\n"
             "def child(_database, _scrub):\n"
@@ -93,7 +93,7 @@ class AgentStopTests(AgentTerminalCase):
             """
         )
         self.assertEqual(self.agent.wait(timeout=10), 143)
-        self.terminal.wait("passbro agent stopped (signal 15)")
+        self.terminal.wait("keepassbro agent stopped (signal 15)")
         self.assertNotIn("signal swallowed", self.terminal.screen)
 
     def test_repeated_signal_does_not_interrupt_the_cleanup(self):
@@ -108,7 +108,7 @@ class AgentStopTests(AgentTerminalCase):
         )
         self.assertEqual(self.agent.wait(timeout=10), 143)
         self.terminal.wait("cleanup finished")
-        self.terminal.wait("passbro agent stopped (signal 15)")
+        self.terminal.wait("keepassbro agent stopped (signal 15)")
 
     def test_later_signal_ends_a_cleanup_blocked_by_stopped_output(self):
         before = termios.tcgetattr(self.terminal.slave)

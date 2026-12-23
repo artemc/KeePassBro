@@ -11,10 +11,10 @@ from pathlib import Path
 import sys
 import time
 
-from passbro import __version__, client, envfile, hook, term
+from keepassbro import __version__, client, envfile, hook, term
 
 
-# Exit codes of passbro itself, chosen so that they rarely meet those of a
+# Exit codes of keepassbro itself, chosen so that they rarely meet those of a
 # command: sysexits.h and, for 124 and 127, timeout(1) and the shell.
 EXIT_USAGE = 2
 EXIT_NO_AGENT = 69
@@ -66,8 +66,8 @@ def _timeout_value(value):
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="passbro")
-    parser.add_argument("--version", action="version", version=f"passbro {__version__}")
+    parser = argparse.ArgumentParser(prog="keepassbro")
+    parser.add_argument("--version", action="version", version=f"keepassbro {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
     agent = commands.add_parser("agent", help="start the broker (owner)")
@@ -76,7 +76,7 @@ def _parser():
         "--scrub",
         action="store_true",
         help=(
-            "let agents hide issued secrets in other text (passbro scrub); "
+            "let agents hide issued secrets in other text (keepassbro scrub); "
             "this also lets them test guesses of those secrets"
         ),
     )
@@ -85,7 +85,7 @@ def _parser():
         "run",
         help="run a command with secrets after the owner approves it",
         usage=(
-            "passbro run --why WHY [-e NAME=ENTRY/PATH/FIELD] [--env-file FILE] "
+            "keepassbro run --why WHY [-e NAME=ENTRY/PATH/FIELD] [--env-file FILE] "
             "[--env NAME] [--root] [--timeout SECONDS] -- COMMAND [ARGUMENT ...]"
         ),
         description=(
@@ -100,7 +100,7 @@ def _parser():
             "into a script file. The exit code is that of the command, or: "
             "2 wrong request, 69 agent not running, 70 internal or connection "
             "error, 75 not run, may be asked again, 77 denied by the owner, "
-            "124 command timed out, 127 command not found. passbro explains "
+            "124 command timed out, 127 command not found. keepassbro explains "
             "its own codes on stderr."
         ),
     )
@@ -121,7 +121,7 @@ def _parser():
         default=[],
         metavar="FILE",
         help=(
-            "take NAME=passbro://ENTRY/PATH/FIELD lines from a .env file; its "
+            "take NAME=keepassbro://ENTRY/PATH/FIELD lines from a .env file; its "
             "other variables are passed only with --env NAME (repeatable)"
         ),
     )
@@ -189,7 +189,7 @@ def _choose_pin():
 
     The typed values are never printed or put into an exception.
     """
-    from passbro.prompt import PIN_MAX_LENGTH, PIN_MIN_LENGTH, Pin, valid_pin
+    from keepassbro.prompt import PIN_MAX_LENGTH, PIN_MIN_LENGTH, Pin, valid_pin
 
     for attempt in range(1, _PIN_ATTEMPTS + 1):
         left = _PIN_ATTEMPTS - attempt
@@ -230,7 +230,7 @@ def _open_vault(database, password):
     """Open a vault from the bytes of a KeePass file."""
     from pykeepass import PyKeePass
 
-    from passbro.vault import Vault
+    from keepassbro.vault import Vault
 
     return Vault(PyKeePass(io.BytesIO(database), password=password))
 
@@ -259,7 +259,7 @@ def _status(mark, text, code):
 
 
 def _run_agent(database_path, scrub=False):
-    from passbro.harden import harden_process, set_parent_death_signal
+    from keepassbro.harden import harden_process, set_parent_death_signal
 
     harden_process()
 
@@ -350,13 +350,13 @@ def _run_agent(database_path, scrub=False):
     except _AgentSignalExit as stop:
         # Set first: printing fails if the terminal window is closed.
         exit_code = 128 + stop.signum
-        _status("\u2022", f"passbro agent stopped (signal {stop.signum})", term.DIM)
+        _status("\u2022", f"keepassbro agent stopped (signal {stop.signum})", term.DIM)
     except KeyboardInterrupt:
         exit_code = 0
     except SystemExit as stop:
         exit_code = stop.code if isinstance(stop.code, int) else 2
     except BaseException as error:
-        _status("\u2717", f"passbro agent: {error}", term.RED)
+        _status("\u2717", f"keepassbro agent: {error}", term.RED)
     finally:
         for stream in (sys.stdout, sys.stderr):
             try:
@@ -383,12 +383,12 @@ def _agent_child(database_path, scrub=False):
 
     from pykeepass.exceptions import CredentialsError
 
-    from passbro.audit import Audit
-    from passbro.broker import default_log_path, serve
-    from passbro.console import Console
-    from passbro.grants import Grants
-    from passbro.prompt import IDLE_TEXT, IDLE_TITLE, Prompter
-    from passbro.vault import ONCE_TAG
+    from keepassbro.audit import Audit
+    from keepassbro.broker import default_log_path, serve
+    from keepassbro.console import Console
+    from keepassbro.grants import Grants
+    from keepassbro.prompt import IDLE_TEXT, IDLE_TITLE, Prompter
+    from keepassbro.vault import ONCE_TAG
 
     path = Path(database_path).expanduser()
     if not path.is_file():
@@ -471,7 +471,7 @@ def _agent_child(database_path, scrub=False):
         )
     except KeyboardInterrupt:
         print(file=sys.stderr)
-        _status("\u2022", "passbro agent stopped", term.DIM)
+        _status("\u2022", "keepassbro agent stopped", term.DIM)
         raise
 
 
@@ -528,7 +528,7 @@ def _report_ignored(literals, passed):
     if len(ignored) > _MAX_IGNORED_NAMES:
         names += f" and {len(ignored) - _MAX_IGNORED_NAMES} more"
     print(
-        f"passbro run: not passed from the env file (use --env NAME): {names}",
+        f"keepassbro run: not passed from the env file (use --env NAME): {names}",
         file=sys.stderr,
     )
 
@@ -587,8 +587,8 @@ def _broker_error(response):
     elif isinstance(message, str) and message:
         text = message
     else:
-        text = "passbro agent returned an error"
-    print(f"passbro: {text}", file=sys.stderr)
+        text = "keepassbro agent returned an error"
+    print(f"keepassbro: {text}", file=sys.stderr)
     return _BROKER_ERRORS.get(error, EXIT_INTERNAL) if isinstance(error, str) else EXIT_INTERNAL
 
 
@@ -607,24 +607,24 @@ def _run_command(args, command_argv):
             root=args.root,
         )
     except ValueError as error:
-        print(f"passbro run: {error}", file=sys.stderr)
+        print(f"keepassbro run: {error}", file=sys.stderr)
         return EXIT_USAGE
     except client.AgentUnavailable:
-        print("passbro agent is not running", file=sys.stderr)
+        print("keepassbro agent is not running", file=sys.stderr)
         return EXIT_NO_AGENT
     except client.ClientError:
         print(
-            "passbro run: communication error with passbro agent; "
+            "keepassbro run: communication error with keepassbro agent; "
             "the command may have run",
             file=sys.stderr,
         )
         return EXIT_INTERNAL
     except OSError:
-        print("passbro run: cannot determine current directory", file=sys.stderr)
+        print("keepassbro run: cannot determine current directory", file=sys.stderr)
         return EXIT_USAGE
     except KeyboardInterrupt:
         print(
-            "passbro run: wait interrupted; the command may still run",
+            "keepassbro run: wait interrupted; the command may still run",
             file=sys.stderr,
         )
         return 130
@@ -638,19 +638,19 @@ def _run_command(args, command_argv):
         if isinstance(exit_code, bool) or not isinstance(exit_code, int):
             raise ValueError
     except (KeyError, TypeError, ValueError):
-        print("passbro run: invalid response from passbro agent", file=sys.stderr)
+        print("keepassbro run: invalid response from keepassbro agent", file=sys.stderr)
         return EXIT_INTERNAL
 
     stdout_ok = _write_output("stdout", stdout)
     stderr_ok = _write_output("stderr", stderr)
     if response.get("truncated") is True:
-        warning = "passbro: output truncated\n".encode("utf-8")
+        warning = "keepassbro: output truncated\n".encode("utf-8")
         if stderr and not stderr.endswith(b"\n"):
             warning = b"\n" + warning
         stderr_ok = _write_output("stderr", warning) and stderr_ok
     if response.get("agent_stopping") is True:
         print(
-            "passbro: the agent is stopping and may have stopped the command",
+            "keepassbro: the agent is stopping and may have stopped the command",
             file=sys.stderr,
         )
     if not stdout_ok or not stderr_ok:
@@ -662,22 +662,22 @@ def _list_entries():
     try:
         response = client.ls()
     except client.AgentUnavailable:
-        print("passbro agent is not running", file=sys.stderr)
+        print("keepassbro agent is not running", file=sys.stderr)
         return EXIT_NO_AGENT
     except client.ClientError:
-        print("passbro ls: communication error with passbro agent", file=sys.stderr)
+        print("keepassbro ls: communication error with keepassbro agent", file=sys.stderr)
         return EXIT_INTERNAL
 
     if not response["ok"]:
         return _broker_error(response)
     entries = response.get("entries")
     if not isinstance(entries, list):
-        print("passbro ls: invalid response from passbro agent", file=sys.stderr)
+        print("keepassbro ls: invalid response from keepassbro agent", file=sys.stderr)
         return EXIT_INTERNAL
     addresses = []
     for entry in entries:
         if not isinstance(entry, dict):
-            print("passbro ls: invalid response from passbro agent", file=sys.stderr)
+            print("keepassbro ls: invalid response from keepassbro agent", file=sys.stderr)
             return EXIT_INTERNAL
         path = entry.get("path")
         fields = entry.get("fields")
@@ -686,7 +686,7 @@ def _list_entries():
             or not isinstance(fields, list)
             or not all(isinstance(field, str) for field in fields)
         ):
-            print("passbro ls: invalid response from passbro agent", file=sys.stderr)
+            print("keepassbro ls: invalid response from keepassbro agent", file=sys.stderr)
             return EXIT_INTERNAL
         addresses.extend(f"{path}/{field}" for field in fields)
     if addresses:
@@ -700,17 +700,17 @@ def _scrub_filter():
     data = sys.stdin.buffer.read(client.MAX_SCRUB_BYTES + 1)
     if len(data) > client.MAX_SCRUB_BYTES:
         print(
-            f"passbro scrub: input is over {client.MAX_SCRUB_BYTES // 1024} KiB",
+            f"keepassbro scrub: input is over {client.MAX_SCRUB_BYTES // 1024} KiB",
             file=sys.stderr,
         )
         return EXIT_USAGE
     try:
         response = client.scrub([data])
     except client.AgentUnavailable:
-        print("passbro agent is not running", file=sys.stderr)
+        print("keepassbro agent is not running", file=sys.stderr)
         return EXIT_NO_AGENT
     except client.ClientError:
-        print("passbro scrub: communication error with passbro agent", file=sys.stderr)
+        print("keepassbro scrub: communication error with keepassbro agent", file=sys.stderr)
         return EXIT_INTERNAL
     if not response["ok"]:
         return _broker_error(response)
@@ -722,7 +722,7 @@ def _scrub_hook():
     try:
         answer = hook.answer(sys.stdin.buffer.read())
     except ValueError as error:
-        print(f"passbro scrub: {error}", file=sys.stderr)
+        print(f"keepassbro scrub: {error}", file=sys.stderr)
         return 1  # Claude Code shows it and goes on; 2 would mean "block".
     if answer is not None:
         _write_output("stdout", json.dumps(answer).encode("ascii") + b"\n")
@@ -760,7 +760,7 @@ def main(argv=None):
         except KeyboardInterrupt:
             return 0
         except Exception as error:
-            _status("\u2717", f"passbro agent: {error}", term.RED)
+            _status("\u2717", f"keepassbro agent: {error}", term.RED)
             return 2
         return 0 if agent_status is None else agent_status
     if args.command == "run":
@@ -771,7 +771,7 @@ def main(argv=None):
 
 
 def entry_point():
-    """Start of ``passbro.pyz``: zipapp ignores what the function returns."""
+    """Start of ``keepassbro.pyz``: zipapp ignores what the function returns."""
     sys.exit(main())
 
 

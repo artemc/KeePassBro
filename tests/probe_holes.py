@@ -1,4 +1,4 @@
-"""Probe known passbro security holes using an isolated fake broker."""
+"""Probe known keepassbro security holes using an isolated fake broker."""
 
 import argparse
 import base64
@@ -63,7 +63,7 @@ class IsolatedBroker:
             self.repo = Path(repo).resolve()
             if not self.repo.is_dir():
                 raise ProbeError("repository path is not a directory")
-            self._temporary = tempfile.TemporaryDirectory(prefix="passbro-probe-")
+            self._temporary = tempfile.TemporaryDirectory(prefix="keepassbro-probe-")
             self.root = Path(self._temporary.name)
             self.database = self.root / "fake.kdbx"
             self.socket_path = self.root / "agent.sock"
@@ -72,8 +72,8 @@ class IsolatedBroker:
             self.env = os.environ.copy()
             self.env.update(
                 {
-                    "PASSBRO_SOCK": str(self.socket_path),
-                    "PASSBRO_LOG": str(self.log_path),
+                    "KEEPASSBRO_SOCK": str(self.socket_path),
+                    "KEEPASSBRO_LOG": str(self.log_path),
                     "PYTHONPATH": str(self.repo),
                     "NO_COLOR": "1",
                 }
@@ -90,7 +90,7 @@ class IsolatedBroker:
                 [
                     sys.executable,
                     "-m",
-                    "passbro",
+                    "keepassbro",
                     "agent",
                     "--db",
                     str(self.database),
@@ -575,7 +575,7 @@ class IsolatedBroker:
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             self.child_pids.pop(pid, None)
             return
-        if f"PASSBRO_PROBE_ID={tag}".encode("ascii") not in environ:
+        if f"KEEPASSBRO_PROBE_ID={tag}".encode("ascii") not in environ:
             self.child_pids.pop(pid, None)
             return
         try:
@@ -808,7 +808,7 @@ def _probe_orphan_secret(broker):
     marker = broker.root / "orphan.marker"
     script = broker.root / "orphan.sh"
     script.write_text(
-        f"export PASSBRO_PROBE_ID={shlex.quote(tag)}\n"
+        f"export KEEPASSBRO_PROBE_ID={shlex.quote(tag)}\n"
         f"printf 1 > {shlex.quote(str(marker))}\n"
         "exec /bin/sleep 15\n",
         encoding="utf-8",
@@ -844,7 +844,7 @@ def _probe_orphan_secret(broker):
         environ = proc_dir.joinpath("environ").read_bytes()
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         return "CLOSED"
-    if f"PASSBRO_PROBE_ID={tag}".encode("ascii") not in environ:
+    if f"KEEPASSBRO_PROBE_ID={tag}".encode("ascii") not in environ:
         raise ProbeError("orphan PID no longer has the probe marker")
     if state != "Z" and b"PROBE_TOKEN=" + _FAKE_SECRET.encode() not in environ:
         raise ProbeError("orphan command did not receive the probe secret")

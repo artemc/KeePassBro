@@ -7,7 +7,7 @@ there the owner is only told that the agent has read a secret.
 import json
 import re
 
-from passbro import client
+from keepassbro import client
 
 
 # Shorter texts cannot hold a value that the broker looks for.
@@ -122,7 +122,7 @@ def answer(data):
             "hookEventName": name,
             "updatedToolOutput": _replace(result, replacements),
             "additionalContext": (
-                f"passbro put [hidden:NAME] in this result in place of {names}. "
+                f"keepassbro put [hidden:NAME] in this result in place of {names}. "
                 "The source still has the real value: do not write the "
                 "placeholder back over it."
             ),
@@ -140,5 +140,5 @@ def answer(data):
             ),
         }
     if problem is not None:
-        reply["systemMessage"] = f"passbro scrub: {problem}"
+        reply["systemMessage"] = f"keepassbro scrub: {problem}"
     return reply or None

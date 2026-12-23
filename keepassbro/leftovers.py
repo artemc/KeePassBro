@@ -1,6 +1,6 @@
 """Stop the processes that an approved command left behind.
 
-The broker gives every command a random ``PASSBRO_RUN_ID``. A child inherits
+The broker gives every command a random ``KEEPASSBRO_RUN_ID``. A child inherits
 it with its environment, also after ``setsid`` or a double fork, so all
 processes of one run can be found. Not found are a process that cleared its
 environment, belongs to another user (``sudo``) or forbids reading its memory
@@ -12,7 +12,7 @@ import signal
 import time
 from typing import NamedTuple
 
-RUN_ID_NAME = "PASSBRO_RUN_ID"
+RUN_ID_NAME = "KEEPASSBRO_RUN_ID"
 _TERM_SECONDS = 1
 _LIMIT_SECONDS = 3
 _INTERVAL_SECONDS = 0.05

@@ -1,4 +1,4 @@
-"""A pseudo-terminal and the real ``passbro agent`` on it, for the tests."""
+"""A pseudo-terminal and the real ``keepassbro agent`` on it, for the tests."""
 
 import os
 from pathlib import Path
@@ -12,8 +12,8 @@ import threading
 import time
 import unittest
 
-from passbro import client
-from passbro.prompt import IDLE_TEXT
+from keepassbro import client
+from keepassbro.prompt import IDLE_TEXT
 from tests.make_fake_db import make
 
 
@@ -71,7 +71,7 @@ class Terminal:
 
 
 class AgentTerminalCase(unittest.TestCase):
-    """The real ``passbro agent`` on its own controlling pseudo-terminal."""
+    """The real ``keepassbro agent`` on its own controlling pseudo-terminal."""
 
     @classmethod
     def setUpClass(cls):
@@ -108,8 +108,8 @@ class AgentTerminalCase(unittest.TestCase):
             env={
                 **os.environ,
                 "NO_COLOR": "1",
-                "PASSBRO_SOCK": str(self.socket),
-                "PASSBRO_LOG": str(self.log),
+                "KEEPASSBRO_SOCK": str(self.socket),
+                "KEEPASSBRO_LOG": str(self.log),
                 "PS1": "SHELL> ",
                 "HISTFILE": "/dev/null",
             },
@@ -120,7 +120,7 @@ class AgentTerminalCase(unittest.TestCase):
         )
 
     def _command(self):
-        return (sys.executable, "-m", "passbro", "agent", "--db", str(self.database))
+        return (sys.executable, "-m", "keepassbro", "agent", "--db", str(self.database))
 
     def _sign_in(self):
         self._launch(*self._command())

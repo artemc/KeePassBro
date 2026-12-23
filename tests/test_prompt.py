@@ -9,8 +9,8 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
-from passbro import term
-from passbro.prompt import DECISION_TEXT, Pin, Prompter, valid_pin
+from keepassbro import term
+from keepassbro.prompt import DECISION_TEXT, Pin, Prompter, valid_pin
 
 
 _PIN_TEXT = "Fake-PIN-7391"
@@ -117,7 +117,7 @@ class PrompterTests(unittest.TestCase):
             return real_select(readers, writers, errors, timeout)
 
         return patch(
-            "passbro.prompt.select.select", side_effect=select_with_queued_answer
+            "keepassbro.prompt.select.select", side_effect=select_with_queued_answer
         )
 
     def test_choices_map_to_decisions(self):
@@ -169,9 +169,9 @@ class PrompterTests(unittest.TestCase):
         def seed_input(fd, queue):
             self._answer(_ONCE)
 
-        with patch("passbro.prompt.os.isatty", return_value=True), patch(
-            "passbro.prompt.termios.tcflush", side_effect=seed_input
-        ), patch("passbro.prompt.time.monotonic", side_effect=monotonic):
+        with patch("keepassbro.prompt.os.isatty", return_value=True), patch(
+            "keepassbro.prompt.termios.tcflush", side_effect=seed_input
+        ), patch("keepassbro.prompt.time.monotonic", side_effect=monotonic):
             result = Prompter(self.input, self.output, pin=_PIN, timeout=120).ask(self.request)
 
         self.assertEqual(result, "timeout")
@@ -184,9 +184,9 @@ class PrompterTests(unittest.TestCase):
             self.output.events.append("input_flushed")
 
         with self._answer_when_reading(), patch(
-            "passbro.prompt.os.isatty", return_value=True
+            "keepassbro.prompt.os.isatty", return_value=True
         ), patch(
-            "passbro.prompt.termios.tcflush", side_effect=flush_input
+            "keepassbro.prompt.termios.tcflush", side_effect=flush_input
         ) as tcflush:
             result = Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
@@ -245,7 +245,7 @@ class PrompterTests(unittest.TestCase):
         )
         prompter = Prompter(self.input, self.output, pin=_PIN)
         with patch(
-            "passbro.prompt.shutil.get_terminal_size",
+            "keepassbro.prompt.shutil.get_terminal_size",
             return_value=os.terminal_size((80, 24)),
         ):
             rows = prompter._render(request).splitlines()
@@ -421,7 +421,7 @@ class PrompterTests(unittest.TestCase):
         self.assertEqual(len(command), 300)
 
         with patch(
-            "passbro.prompt.shutil.get_terminal_size",
+            "keepassbro.prompt.shutil.get_terminal_size",
             return_value=os.terminal_size((60, 24)),
         ), self._answer_when_reading():
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
@@ -450,7 +450,7 @@ class PrompterTests(unittest.TestCase):
                 output = Prompter(self.input, self.output, pin=_PIN)._render(
                     dict(self.request, once_only=["TOKEN"] if tagged else [])
                 )
-                self.assertEqual("tagged passbro-once, 1 hour is not offered: TOKEN" in " ".join(output.split()), tagged)
+                self.assertEqual("tagged keepassbro-once, 1 hour is not offered: TOKEN" in " ".join(output.split()), tagged)
                 self.assertEqual("h: allow for 1 hour" in output, not tagged)
                 self.assertEqual("h<PIN>" in output, not tagged)
                 self.assertNotIn("not identified", output)
@@ -465,7 +465,7 @@ class PrompterTests(unittest.TestCase):
         )
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         with patch(
-            "passbro.prompt.shutil.get_terminal_size",
+            "keepassbro.prompt.shutil.get_terminal_size",
             return_value=os.terminal_size((60, 24)),
         ):
             rendered = prompter._render(request)
@@ -489,7 +489,7 @@ class PrompterTests(unittest.TestCase):
     def test_narrow_window_uses_40_columns_and_keeps_choices_whole(self):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         with patch(
-            "passbro.prompt.shutil.get_terminal_size",
+            "keepassbro.prompt.shutil.get_terminal_size",
             return_value=os.terminal_size((25, 24)),
         ):
             rendered = prompter._render(self.request)
@@ -524,7 +524,7 @@ class PrompterTests(unittest.TestCase):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
 
         with patch(
-            "passbro.prompt.shutil.get_terminal_size",
+            "keepassbro.prompt.shutil.get_terminal_size",
             return_value=os.terminal_size((60, 24)),
         ):
             rendered = prompter._render(request)
@@ -748,7 +748,7 @@ class PrompterTests(unittest.TestCase):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         prompter._interaction_active = True
 
-        with patch("passbro.prompt._REJECTION_STATUS_SECONDS", 3600):
+        with patch("keepassbro.prompt._REJECTION_STATUS_SECONDS", 3600):
             for request_number in range(1, 2001):
                 prompter.rejected(
                     request_number,

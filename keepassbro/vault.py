@@ -20,8 +20,8 @@ class Ambiguous(LookupError):
 _STANDARD_FIELDS = ("password", "username", "url", "notes")
 
 # KeePass tag of an entry that is never given out for an hour.
-ONCE_TAG = "passbro-once"
-_TAG_PREFIX = "passbro"
+ONCE_TAG = "keepassbro-once"
+_TAG_PREFIX = "keepassbro"
 
 
 def _entry_path(entry):
@@ -86,7 +86,7 @@ class Vault:
         return entries
 
     def tag_summary(self):
-        """Return the number of ``passbro-once`` entries and misspelled tags."""
+        """Return the number of ``keepassbro-once`` entries and misspelled tags."""
         once = 0
         unknown = set()
         for entry in self._database.entries:
@@ -124,7 +124,7 @@ class Vault:
         return matches[0], field
 
     def asks_every_time(self, ref):
-        """Return True if the owner tagged the entry of ``ref`` ``passbro-once``."""
+        """Return True if the owner tagged the entry of ``ref`` ``keepassbro-once``."""
         entry, _ = self._find(ref)
         return ONCE_TAG in _entry_tags(entry)
 

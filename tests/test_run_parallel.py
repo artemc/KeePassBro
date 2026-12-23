@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from passbro.prompt import Prompter
+from keepassbro.prompt import Prompter
 from tests import probe_holes, run_parallel
 
 
@@ -312,7 +312,7 @@ class ProbeContractTests(unittest.TestCase):
         try:
             with os.fdopen(read_fd, "rb", buffering=0) as input_stream:
                 prompter = Prompter(input_stream, output, timeout=1)
-                with patch("passbro.prompt.select.select", side_effect=answer_after_render):
+                with patch("keepassbro.prompt.select.select", side_effect=answer_after_render):
                     prompter.ask(request)
         finally:
             os.close(write_fd)
@@ -552,7 +552,7 @@ class ProbeContractTests(unittest.TestCase):
             patch.object(
                 probe_holes.Path,
                 "read_bytes",
-                return_value=b"PASSBRO_PROBE_ID=other-tag",
+                return_value=b"KEEPASSBRO_PROBE_ID=other-tag",
             ),
             patch.object(broker, "_stop_process") as stop_process,
         ):
@@ -571,7 +571,7 @@ class ProbeContractTests(unittest.TestCase):
                 probe_holes.Path,
                 "read_bytes",
                 side_effect=[
-                    b"PASSBRO_PROBE_ID=expected-tag",
+                    b"KEEPASSBRO_PROBE_ID=expected-tag",
                     b"/bin/other\0",
                 ],
             ),

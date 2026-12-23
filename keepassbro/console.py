@@ -6,8 +6,8 @@ import shlex
 import signal
 import threading
 
-from passbro import audit as audit_module
-from passbro import term
+from keepassbro import audit as audit_module
+from keepassbro import term
 
 _RECENT = 10
 _PASSWORD_SECONDS = 60
@@ -17,7 +17,7 @@ _HELP = (
     ("r", "revoke all grants"),
     ("l", f"show the last {_RECENT} decisions"),
     ("u", "unlock approvals after wrong PINs (asks the master password)"),
-    ("q", "stop passbro agent"),
+    ("q", "stop keepassbro agent"),
 )
 _DECISIONS = {
     "deny": ("denied", term.RED),
@@ -202,6 +202,6 @@ class Console:
 
     @staticmethod
     def _safe(value):
-        from passbro.prompt import Prompter
+        from keepassbro.prompt import Prompter
 
         return Prompter._safe_text(value)

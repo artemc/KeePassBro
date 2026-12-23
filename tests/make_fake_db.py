@@ -34,7 +34,7 @@ def make(path, password):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Create a fake passbro KeePass database.")
+    parser = argparse.ArgumentParser(description="Create a fake keepassbro KeePass database.")
     parser.add_argument("path", type=Path, help="path for the new .kdbx database")
     args = parser.parse_args(argv)
     path = args.path.expanduser()

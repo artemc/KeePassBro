@@ -1,4 +1,4 @@
-"""``passbro scrub``: hiding issued secrets in other text."""
+"""``keepassbro scrub``: hiding issued secrets in other text."""
 
 import base64
 import json
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, client, hook
+from keepassbro import broker, client, hook
 from tests.test_broker import _Audit, _Prompter, _Runner, _Vault, _running_server
 
 
@@ -44,7 +44,7 @@ class _Case(unittest.TestCase):
         server = _running_server(directory.name, self.broker)
         self.socket = os.fspath(server.__enter__())
         self.addCleanup(server.__exit__, None, None, None)
-        environment = patch.dict(os.environ, {"PASSBRO_SOCK": self.socket})
+        environment = patch.dict(os.environ, {"KEEPASSBRO_SOCK": self.socket})
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -67,7 +67,7 @@ class _Case(unittest.TestCase):
 
     def _filter(self, data, *arguments, **environment):
         return subprocess.run(
-            [sys.executable, "-m", "passbro", "scrub", *arguments],
+            [sys.executable, "-m", "keepassbro", "scrub", *arguments],
             input=data,
             cwd=_ROOT,
             env={**os.environ, **environment},
@@ -161,7 +161,7 @@ class FilterTests(_Case):
 
     def test_filter_writes_nothing_on_a_problem(self):
         for data, environment, status in (
-            (b"FAKE-text", {"PASSBRO_SOCK": f"{self.root}/none"}, 69),
+            (b"FAKE-text", {"KEEPASSBRO_SOCK": f"{self.root}/none"}, 69),
             (b"x" * (client.MAX_SCRUB_BYTES + 1), {}, 2),
         ):
             result = self._filter(data, **environment)
@@ -251,7 +251,7 @@ class HookTests(_Case):
         for key in ("stdout", "data"):
             answer = self._answer({key: "two words " * (size // 10 + 1)})
             self.assertIn("too large", answer["systemMessage"])
-        with patch("passbro.hook.client.scrub", side_effect=client.ClientError):
+        with patch("keepassbro.hook.client.scrub", side_effect=client.ClientError):
             answer = self._answer("text long enough")
         self.assertEqual(list(answer), ["systemMessage"])
         self.assertIn("could not be checked", answer["systemMessage"])
@@ -262,7 +262,7 @@ class HookTests(_Case):
         big = [_VALUE + letter * (client.MAX_SCRUB_BYTES * 2 // 3) for letter in "ab"]
         off = {"ok": False, "error": "scrub_off"}
         for failure in (client.AgentUnavailable(), off):
-            with patch("passbro.hook.client.scrub", side_effect=[real([big[0].encode()]), failure]):
+            with patch("keepassbro.hook.client.scrub", side_effect=[real([big[0].encode()]), failure]):
                 answer = self._answer(big)
             updated = answer["hookSpecificOutput"]["updatedToolOutput"]
             self.assertTrue(updated[0].startswith("[hidden:TOKEN]a"))
@@ -283,7 +283,7 @@ class HookTests(_Case):
         self.assertEqual(len(self.audit.records[-1]["found"]), 3)
 
     def test_no_agent_changes_nothing(self):
-        with patch.dict(os.environ, {"PASSBRO_SOCK": f"{self.root}/none"}):
+        with patch.dict(os.environ, {"KEEPASSBRO_SOCK": f"{self.root}/none"}):
             self.assertIsNone(self._answer(f"text {_VALUE}"))
 
     def test_command_as_claude_code_runs_it(self):

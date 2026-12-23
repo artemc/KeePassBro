@@ -3,7 +3,7 @@
 import re
 
 
-REFERENCE_PREFIX = "passbro://"
+REFERENCE_PREFIX = "keepassbro://"
 _MAX_FILE_BYTES = 1024 * 1024
 _ASSIGNMENT_RE = re.compile(r"(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=")
 _QUOTED_RE = re.compile(
@@ -19,7 +19,7 @@ class EnvFileError(ValueError):
 
 
 def strip_prefix(value):
-    """Return the reference without ``passbro://`` if it starts with that."""
+    """Return the reference without ``keepassbro://`` if it starts with that."""
     return value.removeprefix(REFERENCE_PREFIX)
 
 
@@ -67,7 +67,7 @@ def _assignments(text):
 def parse(text):
     """Split the text of a ``.env`` file into references and other variables.
 
-    Returns two dicts, name to KeePass reference (without ``passbro://``) and
+    Returns two dicts, name to KeePass reference (without ``keepassbro://``) and
     name to literal value. A name defined twice is an error if one of the
     definitions is a reference: which one counts would be a guess.
     """
@@ -77,7 +77,7 @@ def parse(text):
         is_reference = value.startswith(REFERENCE_PREFIX)
         if name in references or (is_reference and name in literals):
             raise EnvFileError(f"line {line_number} defines {name} again")
-        if not is_reference and value.lower().startswith("passbro:"):
+        if not is_reference and value.lower().startswith("keepassbro:"):
             raise EnvFileError(
                 f"line {line_number}: {name} must be {REFERENCE_PREFIX}ENTRY/PATH/FIELD"
             )

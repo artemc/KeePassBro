@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from passbro import __version__
+from keepassbro import __version__
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +33,8 @@ class BuildTests(unittest.TestCase):
             ):
                 with self.subTest(arguments=arguments):
                     result = subprocess.run(
-                        [root / "dist/passbro.pyz", *arguments],
-                        env={**os.environ, "PASSBRO_SOCK": f"{root}/no.sock"},
+                        [root / "dist/keepassbro.pyz", *arguments],
+                        env={**os.environ, "KEEPASSBRO_SOCK": f"{root}/no.sock"},
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
@@ -42,7 +42,7 @@ class BuildTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, status, result.stderr)
                     if status == 0:
-                        self.assertEqual(result.stdout, f"passbro {__version__}\n")
+                        self.assertEqual(result.stdout, f"keepassbro {__version__}\n")
 
     def test_removed_directories_do_not_come_from_the_environment(self):
         for target in ("build", "clean"):

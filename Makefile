@@ -1,5 +1,5 @@
 PYTHON ?= python3
-VERSION := $(shell $(PYTHON) -c 'import passbro; print(passbro.__version__)')
+VERSION := $(shell $(PYTHON) -c 'import keepassbro; print(keepassbro.__version__)')
 
 # Not "?=": these are removed, so they must not come from the environment.
 BUILD := build
@@ -15,13 +15,13 @@ test:
 probe:
 	$(PYTHON) tests/probe_holes.py
 
-# Single-file executable: dist/passbro.pyz (needs python3-pykeepass at runtime).
+# Single-file executable: dist/keepassbro.pyz (needs python3-pykeepass at runtime).
 build:
 	rm -rf "$(BUILD)" "$(DIST)"
-	mkdir -p "$(BUILD)/app/passbro" "$(DIST)"
-	cp passbro/*.py "$(BUILD)/app/passbro/"
-	$(PYTHON) -m zipapp "$(BUILD)/app" -m passbro.cli:entry_point -p '/usr/bin/env python3' -o "$(DIST)/passbro.pyz"
-	@echo "built $(DIST)/passbro.pyz $(VERSION)"
+	mkdir -p "$(BUILD)/app/keepassbro" "$(DIST)"
+	cp keepassbro/*.py "$(BUILD)/app/keepassbro/"
+	$(PYTHON) -m zipapp "$(BUILD)/app" -m keepassbro.cli:entry_point -p '/usr/bin/env python3' -o "$(DIST)/keepassbro.pyz"
+	@echo "built $(DIST)/keepassbro.pyz $(VERSION)"
 
 clean:
 	rm -rf "$(BUILD)" "$(DIST)"

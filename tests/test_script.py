@@ -9,9 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, script
-from passbro.prompt import MAX_SCRIPT_ROWS, Pin, Prompter
-from passbro.runner import run
+from keepassbro import broker, script
+from keepassbro.prompt import MAX_SCRIPT_ROWS, Pin, Prompter
+from keepassbro.runner import run
 
 
 _PIN = "Fake-PIN-7391"

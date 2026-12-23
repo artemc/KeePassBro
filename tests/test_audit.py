@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from passbro.audit import Audit
+from keepassbro.audit import Audit
 
 
 class AuditTests(unittest.TestCase):
@@ -58,7 +58,7 @@ class AuditTests(unittest.TestCase):
 
     def test_file_and_created_directory_have_private_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
-            log_dir = Path(directory) / "passbro"
+            log_dir = Path(directory) / "keepassbro"
             path = log_dir / "audit.jsonl"
             Audit(path).write(event="grant")
 

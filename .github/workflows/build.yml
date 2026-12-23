@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Publish GitHub release v<version> with passbro.pyz"
+        description: "Publish GitHub release v<version> with keepassbro.pyz"
         type: boolean
         default: false
 
@@ -24,15 +24,15 @@ jobs:
       - name: Build
         run: make build PYTHON=/usr/bin/python3
       - name: Smoke test
-        run: /usr/bin/python3 dist/passbro.pyz --version
+        run: /usr/bin/python3 dist/keepassbro.pyz --version
       - uses: actions/upload-artifact@v4
         with:
-          name: passbro.pyz
-          path: dist/passbro.pyz
+          name: keepassbro.pyz
+          path: dist/keepassbro.pyz
       - name: Release
         if: inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(/usr/bin/python3 -c 'import passbro; print(passbro.__version__)')
-          gh release create "v$version" dist/passbro.pyz --target "$GITHUB_SHA" --title "passbro $version" --generate-notes
+          version=$(/usr/bin/python3 -c 'import keepassbro; print(keepassbro.__version__)')
+          gh release create "v$version" dist/keepassbro.pyz --target "$GITHUB_SHA" --title "keepassbro $version" --generate-notes

@@ -1,4 +1,4 @@
-"""What the owner types into ``passbro agent`` stays hidden and in order."""
+"""What the owner types into ``keepassbro agent`` stays hidden and in order."""
 
 import base64
 import json
@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from passbro.prompt import IDLE_TEXT
+from keepassbro.prompt import IDLE_TEXT
 from tests.agent_terminal import PASSWORD, PIN, AgentTerminalCase
 from tests.make_fake_db import make
 
@@ -74,9 +74,9 @@ class AgentInputTests(AgentTerminalCase):
         with patch.dict(os.environ, {"TERM": "xterm"}):
             self._start()
         self.assertTrue(self.terminal.screen.startswith("\x1b[22;0t"))
-        self.terminal.wait("\x1b]0;passbro\x1b\\")
+        self.terminal.wait("\x1b]0;keepassbro\x1b\\")
         thread, _ = self._request()
-        self.terminal.wait("passbro: approve?")
+        self.terminal.wait("keepassbro: approve?")
         # Even a killed broker process leaves the title restored.
         os.kill(self._child_pid(), signal.SIGKILL)
         self.agent.wait(timeout=10)
@@ -151,7 +151,7 @@ class AgentInputTests(AgentTerminalCase):
         self._assert_nothing_typed_is_visible()
 
         self.terminal.type("q\n")
-        self.terminal.wait("passbro agent stopped")
+        self.terminal.wait("keepassbro agent stopped")
         self.terminal.wait("SHELL> ", 4)
         self.terminal.type("stty -a\n")
         self.terminal.wait(" echo ")

@@ -21,21 +21,21 @@ import tempfile
 import threading
 import time
 
-from passbro import audit as audit_module
-from passbro import runner as runner_module
-from passbro.grants import Grants
-from passbro.leftovers import RUN_ID_NAME, stop_marked
-from passbro.mask import MIN_SECRET_LENGTH, longest_match, mask, mask_found
-from passbro.prompt import Prompter
-from passbro.protocol import MAX_COMMAND_CHARS, MAX_COMMAND_LINES
-from passbro.protocol import MAX_PASS_ENV_COUNT, MAX_PASS_ENV_VALUE_CHARS
-from passbro.protocol import MAX_ENV_NAME_CHARS
-from passbro.protocol import MAX_REASON_CHARS, MAX_SECRET_COUNT
-from passbro.protocol import MAX_SECRET_REFERENCE_CHARS
-from passbro.root import HOME as ROOT_HOME, RootRun, stop_all
-from passbro.script import identify
-from passbro.term import DIM, GREEN, RED, YELLOW, status_line, use_color
-from passbro.vault import Ambiguous, NoSuchEntry, NoSuchField
+from keepassbro import audit as audit_module
+from keepassbro import runner as runner_module
+from keepassbro.grants import Grants
+from keepassbro.leftovers import RUN_ID_NAME, stop_marked
+from keepassbro.mask import MIN_SECRET_LENGTH, longest_match, mask, mask_found
+from keepassbro.prompt import Prompter
+from keepassbro.protocol import MAX_COMMAND_CHARS, MAX_COMMAND_LINES
+from keepassbro.protocol import MAX_PASS_ENV_COUNT, MAX_PASS_ENV_VALUE_CHARS
+from keepassbro.protocol import MAX_ENV_NAME_CHARS
+from keepassbro.protocol import MAX_REASON_CHARS, MAX_SECRET_COUNT
+from keepassbro.protocol import MAX_SECRET_REFERENCE_CHARS
+from keepassbro.root import HOME as ROOT_HOME, RootRun, stop_all
+from keepassbro.script import identify
+from keepassbro.term import DIM, GREEN, RED, YELLOW, status_line, use_color
+from keepassbro.vault import Ambiguous, NoSuchEntry, NoSuchField
 
 
 _MAX_REQUEST_BYTES = 1024 * 1024
@@ -588,7 +588,7 @@ class Broker:
         return {"ok": True, "texts": masked, "hidden": hidden}
 
     def handle(self, request, pid, parent_cmdline=None):
-        """Answer one request; see ``passbro.protocol``."""
+        """Answer one request; see ``keepassbro.protocol``."""
         try:
             return self._handle(request, pid, parent_cmdline)
         finally:
@@ -813,7 +813,7 @@ class Broker:
                 return _error("internal_error", "request could not be completed")
 
         try:
-            temporary_directory = tempfile.mkdtemp(prefix="passbro-")
+            temporary_directory = tempfile.mkdtemp(prefix="keepassbro-")
         except OSError:
             self._audit_run(
                 prompt_request,
@@ -921,7 +921,7 @@ class Broker:
                     granted=granted,
                     broker_stopping=True,
                 )
-                return _error("stopping", "passbro agent is stopping")
+                return _error("stopping", "keepassbro agent is stopping")
             self._audit_run(
                 prompt_request,
                 decision=decision,
@@ -1066,7 +1066,7 @@ class Broker:
             self._status("\u2717", "A file changed after approval - not run", RED)
             return _error("executable_changed", "a file changed after approval")
         if self._stopping:
-            return _error("stopping", "passbro agent is stopping")
+            return _error("stopping", "keepassbro agent is stopping")
         if result.timed_out:
             self._status("\u2717", "Timed out before the start - not run", RED)
             return _error("timeout", "command timed out")
@@ -1138,21 +1138,21 @@ class Broker:
 
 def default_socket_path(environ=None):
     environ = os.environ if environ is None else environ
-    configured = environ.get("PASSBRO_SOCK")
+    configured = environ.get("KEEPASSBRO_SOCK")
     if configured:
         return Path(configured).expanduser()
     runtime_dir = environ.get("XDG_RUNTIME_DIR")
     if not runtime_dir:
         raise RuntimeError("XDG_RUNTIME_DIR is not set")
-    return Path(runtime_dir) / "passbro" / "agent.sock"
+    return Path(runtime_dir) / "keepassbro" / "agent.sock"
 
 
 def default_log_path(environ=None):
     environ = os.environ if environ is None else environ
-    configured = environ.get("PASSBRO_LOG")
+    configured = environ.get("KEEPASSBRO_LOG")
     if configured:
         return Path(configured).expanduser()
-    return Path("~/.local/state/passbro/log.jsonl").expanduser()
+    return Path("~/.local/state/keepassbro/log.jsonl").expanduser()
 
 
 def _ensure_socket_directory(path):
@@ -1186,7 +1186,7 @@ def _remove_stale_socket(path):
             raise RuntimeError("socket path changed during startup")
         path.unlink()
     else:
-        raise RuntimeError("passbro agent already running")
+        raise RuntimeError("keepassbro agent already running")
     finally:
         probe.close()
 
@@ -1287,7 +1287,7 @@ class BrokerServer(socketserver.ThreadingUnixStreamServer):
 
     def handle_error(self, request, client_address):
         with self._error_lock:
-            sys.stderr.write("passbro: request handler failed\n")
+            sys.stderr.write("keepassbro: request handler failed\n")
             sys.stderr.flush()
 
 
@@ -1365,7 +1365,7 @@ def serve(
                     + status_line(
                         "\u26a0",
                         "Commands run as root may still be running: "
-                        "systemctl list-units 'passbro-*'",
+                        "systemctl list-units 'keepassbro-*'",
                         RED,
                         use_color(sys.stderr),
                     ),

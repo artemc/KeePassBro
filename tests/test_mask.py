@@ -9,7 +9,7 @@ import time
 import unittest
 from urllib.parse import quote, quote_plus
 
-from passbro.mask import MIN_SECRET_LENGTH, longest_match, mask, mask_found
+from keepassbro.mask import MIN_SECRET_LENGTH, longest_match, mask, mask_found
 
 
 _MARKER = b"[hidden]"

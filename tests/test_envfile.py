@@ -7,22 +7,22 @@ import unittest
 from contextlib import redirect_stderr
 from unittest.mock import patch
 
-from passbro import cli, envfile
+from keepassbro import cli, envfile
 
 
 class ParseTests(unittest.TestCase):
     def test_references_and_plain_variables(self):
         text = (
             "# comment\n\n"
-            "TOKEN=passbro://service/api key/password\n"
-            "export KEY = \"passbro://a/b # c/notes\"  # comment\r\n"
-            "SINGLE='passbro://a/b/custom field'\n"
+            "TOKEN=keepassbro://service/api key/password\n"
+            "export KEY = \"keepassbro://a/b # c/notes\"  # comment\r\n"
+            "SINGLE='keepassbro://a/b/custom field'\n"
             "  PORT=1433 # default\n"
             "URL=http://host/#part\n"
             "EMPTY=\n"
             "dotted.name-x=1\n"
             'PEM="line one\nTOKEN=not a line\nend\\n"\n'
-            "LAST=passbro://a/b/url"
+            "LAST=keepassbro://a/b/url"
         )
         references, literals = envfile.parse(text)
         self.assertEqual(
@@ -50,13 +50,13 @@ class ParseTests(unittest.TestCase):
             ("A=1\nFAKE-leaked-line\n", "line 2 is not NAME=VALUE"),
             ('A=1\n\nB="FAKE-leaked\nC=2\n', "line 3 has a wrong quoted value"),
             ("B='x' FAKE-leaked\n", "line 1 has a wrong quoted value"),
-            ("B=passbro://FAKE-leaked\n", "line 1: B must be passbro://ENTRY/PATH/FIELD"),
-            ("B=passbro://FAKE-leaked/\n", "line 1: B must be"),
-            ("B=passbro:///FAKE-leaked\n", "line 1: B must be"),
-            ("B=passbro:/FAKE/a/b\n", "line 1: B must be"),
-            ("B=PASSBRO://FAKE/a/b\n", "line 1: B must be"),
-            ("B=1\nB=passbro://a/b/FAKE-leaked\n", "line 2 defines B again"),
-            ("B=passbro://a/b/c\nB=FAKE-leaked\n", "line 2 defines B again"),
+            ("B=keepassbro://FAKE-leaked\n", "line 1: B must be keepassbro://ENTRY/PATH/FIELD"),
+            ("B=keepassbro://FAKE-leaked/\n", "line 1: B must be"),
+            ("B=keepassbro:///FAKE-leaked\n", "line 1: B must be"),
+            ("B=keepassbro:/FAKE/a/b\n", "line 1: B must be"),
+            ("B=KEEPASSBRO://FAKE/a/b\n", "line 1: B must be"),
+            ("B=1\nB=keepassbro://a/b/FAKE-leaked\n", "line 2 defines B again"),
+            ("B=keepassbro://a/b/c\nB=FAKE-leaked\n", "line 2 defines B again"),
         ):
             with self.subTest(text=text):
                 with self.assertRaises(envfile.EnvFileError) as caught:
@@ -76,7 +76,7 @@ class ParseTests(unittest.TestCase):
                     envfile.read(path)
             with self.assertRaises(envfile.EnvFileError):
                 envfile.read(directory)
-            path.write_bytes(b"\xef\xbb\xbfA=passbro://a/b/c\n")
+            path.write_bytes(b"\xef\xbb\xbfA=keepassbro://a/b/c\n")
             self.assertEqual(envfile.read(path), ({"A": "a/b/c"}, {}))
 
 
@@ -92,7 +92,7 @@ class RunTests(unittest.TestCase):
             "ok": True, "exit": 0, "stdout_b64": "", "stderr_b64": "", "truncated": False
         }
         stderr = io.StringIO()
-        with patch("passbro.cli.client.run", return_value=response) as run:
+        with patch("keepassbro.cli.client.run", return_value=response) as run:
             with redirect_stderr(stderr):
                 status = cli.main(
                     ["run", "--why", "x", "--env-file", self.path, *arguments, "--", "true"]
@@ -101,8 +101,8 @@ class RunTests(unittest.TestCase):
 
     def test_file_and_options_together(self):
         status, run, stderr = self._run(
-            "A=passbro://a/b/c\nPORT=1433\nMODE=FAKE-literal\n",
-            "-e", "B=passbro://d/e/f", "--env", "PORT",
+            "A=keepassbro://a/b/c\nPORT=1433\nMODE=FAKE-literal\n",
+            "-e", "B=keepassbro://d/e/f", "--env", "PORT",
         )
         self.assertEqual(status, 0)
         self.assertEqual(run.call_args.args[1], {"A": "a/b/c", "B": "d/e/f"})
@@ -111,14 +111,14 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("FAKE", stderr)
 
     def test_file_works_with_root(self):
-        status, run, _ = self._run("A=passbro://a/b/c\n", "--root")
+        status, run, _ = self._run("A=keepassbro://a/b/c\n", "--root")
         self.assertEqual(status, 0)
         self.assertEqual(run.call_args.args[1], {"A": "a/b/c"})
         self.assertIs(run.call_args.kwargs["root"], True)
         self.assertEqual(self._run("A=1\n", "--root")[0], 2)
 
     def test_a_secret_that_looks_like_a_name_is_not_printed(self):
-        for text in ("FAKEtokenFAKE==\n", "A=passbro://a/b/c\nFAKEtokenFAKE==\n"):
+        for text in ("FAKEtokenFAKE==\n", "A=keepassbro://a/b/c\nFAKEtokenFAKE==\n"):
             self.assertNotIn("FAKE", self._run(text)[2])
 
     def test_many_lines_are_parsed_quickly(self):
@@ -128,15 +128,15 @@ class RunTests(unittest.TestCase):
 
     def test_file_value_wins_over_the_environment(self):
         with patch.dict(os.environ, {"PORT": "1"}):
-            _, run, _ = self._run("A=passbro://a/b/c\nPORT=2\n", "--env", "PORT")
+            _, run, _ = self._run("A=keepassbro://a/b/c\nPORT=2\n", "--env", "PORT")
         self.assertEqual(run.call_args.kwargs["pass_env"], {"PORT": "2"})
 
     def test_conflicts_and_missing_secrets_do_not_reach_the_agent(self):
         for text, arguments, expected in (
-            ("PORT=1\n", (), "no passbro:// references"),
-            ("PORT=1\n", ("-e", "A=d/e/f"), "no passbro:// references"),
-            ("A=passbro://a/b/c\n", ("-e", "A=d/e/f"), "A is already defined"),
-            ("A=1\nB=passbro://a/b/c\n", ("-e", "A=d/e/f"), "A is both"),
+            ("PORT=1\n", (), "no keepassbro:// references"),
+            ("PORT=1\n", ("-e", "A=d/e/f"), "no keepassbro:// references"),
+            ("A=keepassbro://a/b/c\n", ("-e", "A=d/e/f"), "A is already defined"),
+            ("A=1\nB=keepassbro://a/b/c\n", ("-e", "A=d/e/f"), "A is both"),
             ("broken\n", (), "line 1 is not NAME=VALUE"),
         ):
             with self.subTest(text=text):

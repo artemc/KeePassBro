@@ -1,4 +1,4 @@
-"""Client for the local passbro agent."""
+"""Client for the local keepassbro agent."""
 
 import base64
 import json
@@ -29,15 +29,15 @@ class ClientError(Exception):
 
 
 def default_socket_path(environ=None):
-    """Return the agent socket path from PASSBRO_SOCK or XDG_RUNTIME_DIR."""
+    """Return the agent socket path from KEEPASSBRO_SOCK or XDG_RUNTIME_DIR."""
     environ = os.environ if environ is None else environ
-    configured = environ.get("PASSBRO_SOCK")
+    configured = environ.get("KEEPASSBRO_SOCK")
     if configured:
         return Path(configured).expanduser()
     runtime_dir = environ.get("XDG_RUNTIME_DIR")
     if not runtime_dir:
         raise RuntimeError("XDG_RUNTIME_DIR is not set")
-    return Path(runtime_dir) / "passbro" / "agent.sock"
+    return Path(runtime_dir) / "keepassbro" / "agent.sock"
 
 
 def _response_timeout(request):

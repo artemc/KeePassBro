@@ -1,7 +1,7 @@
-"""``passbro run --root``.
+"""``keepassbro run --root``.
 
 The commands run through the systemd manager of the current user, so no test
-needs root. ``PASSBRO_ROOT_TESTS=1`` runs the same tests with real ``sudo -n``.
+needs root. ``KEEPASSBRO_ROOT_TESTS=1`` runs the same tests with real ``sudo -n``.
 """
 
 import base64
@@ -14,12 +14,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, root
-from passbro.leftovers import Outcome
-from passbro.prompt import Prompter
+from keepassbro import broker, root
+from keepassbro.leftovers import Outcome
+from keepassbro.prompt import Prompter
 
 
-_REAL = os.environ.get("PASSBRO_ROOT_TESTS") == "1"
+_REAL = os.environ.get("KEEPASSBRO_ROOT_TESTS") == "1"
 _REFERENCE = "service/token/password"
 _SECRET = "fake-secret-value-81"
 _UID = os.getuid()
@@ -217,7 +217,7 @@ class RootRequestTests(_RootCase):
                 self.assertEqual(
                     len(output.stdout + output.stderr), min(size, 10)
                 )
-                self.assertNotIn(b"passbro-", output.stderr)
+                self.assertNotIn(b"keepassbro-", output.stderr)
                 self.assertIs(output.truncated, truncated)
 
     def test_failed_sudo_is_not_the_exit_code_of_the_command(self):
@@ -293,7 +293,7 @@ class RootRunTests(_RootCase):
         self.assertEqual(response["exit"], 126)
         self.assertEqual(
             base64.b64decode(response["stderr_b64"]),
-            b"passbro: cannot start the command: No such file or directory\n",
+            b"keepassbro: cannot start the command: No such file or directory\n",
         )
 
     def test_detached_process_with_a_cleared_environment_is_stopped(self):

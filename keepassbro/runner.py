@@ -128,25 +128,25 @@ def run(
         except FileNotFoundError:
             return _error_result(
                 126,
-                f"passbro: working directory not found: {cwd_display}\n",
+                f"keepassbro: working directory not found: {cwd_display}\n",
                 limit,
             )
         except NotADirectoryError:
             return _error_result(
                 126,
-                f"passbro: working directory is not a directory: {cwd_display}\n",
+                f"keepassbro: working directory is not a directory: {cwd_display}\n",
                 limit,
             )
         except PermissionError:
             return _error_result(
                 126,
-                f"passbro: permission denied accessing working directory: {cwd_display}\n",
+                f"keepassbro: permission denied accessing working directory: {cwd_display}\n",
                 limit,
             )
         if not stat.S_ISDIR(cwd_stat.st_mode):
             return _error_result(
                 126,
-                f"passbro: working directory is not a directory: {cwd_display}\n",
+                f"keepassbro: working directory is not a directory: {cwd_display}\n",
                 limit,
             )
 
@@ -170,34 +170,34 @@ def run(
             except FileNotFoundError:
                 return _error_result(
                     126,
-                    f"passbro: working directory not found: {cwd_display}\n",
+                    f"keepassbro: working directory not found: {cwd_display}\n",
                     limit,
                 )
             except NotADirectoryError:
                 return _error_result(
                     126,
-                    f"passbro: working directory is not a directory: {cwd_display}\n",
+                    f"keepassbro: working directory is not a directory: {cwd_display}\n",
                     limit,
                 )
             except PermissionError:
                 return _error_result(
                     126,
-                    f"passbro: permission denied accessing working directory: {cwd_display}\n",
+                    f"keepassbro: permission denied accessing working directory: {cwd_display}\n",
                     limit,
                 )
         command = os.fsdecode(os.fspath(argv[0]))
-        return _error_result(127, f"passbro: command not found: {command}\n", limit)
+        return _error_result(127, f"keepassbro: command not found: {command}\n", limit)
     except PermissionError:
         if cwd_arg is not None and not os.access(cwd_arg, os.X_OK):
             return _error_result(
                 126,
-                f"passbro: permission denied accessing working directory: {cwd_display}\n",
+                f"keepassbro: permission denied accessing working directory: {cwd_display}\n",
                 limit,
             )
         command = os.fsdecode(os.fspath(argv[0]))
         return _error_result(
             126,
-            f"passbro: permission denied starting command: {command}\n",
+            f"keepassbro: permission denied starting command: {command}\n",
             limit,
         )
 

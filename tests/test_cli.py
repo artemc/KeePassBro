@@ -11,8 +11,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, cli, client
-from passbro.vault import Vault
+from keepassbro import broker, cli, client
+from keepassbro.vault import Vault
 from tests.make_fake_db import make
 
 
@@ -109,7 +109,7 @@ class CliTests(unittest.TestCase):
             os.environ,
             {"API_REGION": "test-region", "HOME": "/client/home"},
         ):
-            with patch("passbro.cli.client.run", return_value=response) as run:
+            with patch("keepassbro.cli.client.run", return_value=response) as run:
                 with redirect_stdout(stdout), redirect_stderr(stderr):
                     result = cli.main(
                         [
@@ -149,7 +149,7 @@ class CliTests(unittest.TestCase):
     def test_only_root_goes_without_secrets(self):
         response = {"ok": True, "exit": 0, "stdout_b64": "", "stderr_b64": ""}
         for options, status, calls in (([], 2, 0), (["--root"], 0, 1)):
-            with patch("passbro.cli.client.run", return_value=response) as run:
+            with patch("keepassbro.cli.client.run", return_value=response) as run:
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     result = cli.main(["run", "--why", "x", *options, "--", "id"])
             self.assertEqual((result, run.call_count), (status, calls))
@@ -159,7 +159,7 @@ class CliTests(unittest.TestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with patch.dict(os.environ, {}, clear=True):
-            with patch("passbro.cli.client.run") as run:
+            with patch("keepassbro.cli.client.run") as run:
                 with redirect_stdout(stdout), redirect_stderr(stderr):
                     result = cli.main(
                         [
@@ -184,7 +184,7 @@ class CliTests(unittest.TestCase):
         unsafe_name = "MISSING\nESC\x1b"
         stderr = io.StringIO()
         with patch.dict(os.environ, {}, clear=True):
-            with patch("passbro.cli.client.run") as run:
+            with patch("keepassbro.cli.client.run") as run:
                 with redirect_stderr(stderr):
                     result = cli.main(
                         [
@@ -214,7 +214,7 @@ class CliTests(unittest.TestCase):
             "stderr_b64": "",
             "truncated": False,
         }
-        with patch("passbro.cli.client.run", return_value=response):
+        with patch("keepassbro.cli.client.run", return_value=response):
             result = cli.main(
                 ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
             )
@@ -232,7 +232,7 @@ class CliTests(unittest.TestCase):
                 }
                 stdout = io.StringIO()
                 stderr = io.StringIO()
-                with patch("passbro.cli.client.run", return_value=response):
+                with patch("keepassbro.cli.client.run", return_value=response):
                     with redirect_stdout(stdout), redirect_stderr(stderr):
                         result = cli.main(
                             ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
@@ -242,7 +242,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), "command output\n")
                 expected_stderr = "command warning\n"
                 if truncated:
-                    expected_stderr += "passbro: output truncated\n"
+                    expected_stderr += "keepassbro: output truncated\n"
                 self.assertEqual(stderr.getvalue(), expected_stderr)
 
     def test_run_says_that_the_agent_was_stopping(self):
@@ -251,7 +251,7 @@ class CliTests(unittest.TestCase):
             "truncated": False, "agent_stopping": True,
         }
         stderr = io.StringIO()
-        with patch("passbro.cli.client.run", return_value=response):
+        with patch("keepassbro.cli.client.run", return_value=response):
             with redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
@@ -268,7 +268,7 @@ class CliTests(unittest.TestCase):
             "truncated": False,
         }
         stderr = io.StringIO()
-        with patch("passbro.cli.client.run", return_value=response):
+        with patch("keepassbro.cli.client.run", return_value=response):
             with redirect_stdout(_BrokenPipeStream()), redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
@@ -279,7 +279,7 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_client_error_returns_70_for_run_and_ls(self):
-        with patch("passbro.cli.client.run", side_effect=client.ClientError):
+        with patch("keepassbro.cli.client.run", side_effect=client.ClientError):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 result = cli.main(
@@ -289,7 +289,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("communication error", stderr.getvalue())
         self.assertNotIn("Traceback", stderr.getvalue())
 
-        with patch("passbro.cli.client.ls", side_effect=client.ClientError):
+        with patch("keepassbro.cli.client.ls", side_effect=client.ClientError):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 result = cli.main(["ls"])
@@ -299,7 +299,7 @@ class CliTests(unittest.TestCase):
 
     def test_run_getcwd_error_is_reported_without_traceback(self):
         stderr = io.StringIO()
-        with patch("passbro.client.os.getcwd", side_effect=FileNotFoundError):
+        with patch("keepassbro.client.os.getcwd", side_effect=FileNotFoundError):
             with redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
@@ -311,7 +311,7 @@ class CliTests(unittest.TestCase):
 
     def test_run_keyboard_interrupt_returns_130_without_traceback(self):
         stderr = io.StringIO()
-        with patch("passbro.cli.client.run", side_effect=KeyboardInterrupt):
+        with patch("keepassbro.cli.client.run", side_effect=KeyboardInterrupt):
             with redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
@@ -329,7 +329,7 @@ class CliTests(unittest.TestCase):
             result = cli.main(["run", "-h"])
 
         self.assertEqual(result, 0)
-        self.assertIn("usage: passbro run", stdout.getvalue())
+        self.assertIn("usage: keepassbro run", stdout.getvalue())
         self.assertIn("--env NAME", stdout.getvalue())
         self.assertEqual(stderr.getvalue(), "")
 
@@ -343,37 +343,37 @@ class CliTests(unittest.TestCase):
                     "error": code,
                     "message": f"safe response for {code}",
                 }
-                with patch("passbro.cli.client.run", return_value=response):
+                with patch("keepassbro.cli.client.run", return_value=response):
                     with redirect_stdout(stdout), redirect_stderr(stderr):
                         result = cli.main(
                             ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                         )
                 self.assertEqual(result, status)
-                self.assertIn(f"passbro: safe response for {code}", stderr.getvalue())
+                self.assertIn(f"keepassbro: safe response for {code}", stderr.getvalue())
                 self.assertEqual(stdout.getvalue(), "")
 
     def test_run_handles_malformed_error_code_without_crashing(self):
         stderr = io.StringIO()
         response = {"ok": False, "error": ["denied"], "message": None}
-        with patch("passbro.cli.client.run", return_value=response):
+        with patch("keepassbro.cli.client.run", return_value=response):
             with redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
         self.assertEqual(result, 70)
-        self.assertIn("passbro agent returned an error", stderr.getvalue())
+        self.assertIn("keepassbro agent returned an error", stderr.getvalue())
 
     def test_missing_agent_returns_69_with_message(self):
         stderr = io.StringIO()
         with patch(
-            "passbro.cli.client.run", side_effect=client.AgentUnavailable
+            "keepassbro.cli.client.run", side_effect=client.AgentUnavailable
         ):
             with redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
         self.assertEqual(result, 69)
-        self.assertIn("passbro agent is not running", stderr.getvalue())
+        self.assertIn("keepassbro agent is not running", stderr.getvalue())
 
     def test_ls_prints_field_addresses_without_values(self):
         response = {
@@ -383,7 +383,7 @@ class CliTests(unittest.TestCase):
             ],
         }
         stdout = io.StringIO()
-        with patch("passbro.cli.client.ls", return_value=response):
+        with patch("keepassbro.cli.client.ls", return_value=response):
             with redirect_stdout(stdout):
                 result = cli.main(["ls"])
         self.assertEqual(result, 0)
@@ -409,7 +409,7 @@ class CliTests(unittest.TestCase):
                 with patch.dict(
                     os.environ,
                     {
-                        "PASSBRO_SOCK": os.fspath(socket_path),
+                        "KEEPASSBRO_SOCK": os.fspath(socket_path),
                         "API_REGION": "test-region",
                     },
                 ):
@@ -450,14 +450,14 @@ class CliTests(unittest.TestCase):
             )
             with _running_broker(directory, service) as socket_path:
                 environment = dict(os.environ)
-                environment["PASSBRO_SOCK"] = os.fspath(socket_path)
-                environment["PASSBRO_LOG"] = os.fspath(Path(directory) / "log.jsonl")
+                environment["KEEPASSBRO_SOCK"] = os.fspath(socket_path)
+                environment["KEEPASSBRO_LOG"] = os.fspath(Path(directory) / "log.jsonl")
                 environment["API_REGION"] = "test-region"
                 result = subprocess.run(
                     [
                         sys.executable,
                         "-m",
-                        "passbro",
+                        "keepassbro",
                         "run",
                         "--why",
                         "test signal status",

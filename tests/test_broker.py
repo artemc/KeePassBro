@@ -16,9 +16,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from passbro import broker, cli
-from passbro.runner import Result
-from passbro.vault import NoSuchField
+from keepassbro import broker, cli
+from keepassbro.runner import Result
+from keepassbro.vault import NoSuchField
 from tests import make_fake_db
 
 
@@ -697,7 +697,7 @@ class BrokerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
                 with patch(
-                    "passbro.broker.tempfile.mkdtemp",
+                    "keepassbro.broker.tempfile.mkdtemp",
                     side_effect=AssertionError("denied runs must not allocate HOME"),
                 ):
                     response = _request(path, self.request)
@@ -723,14 +723,14 @@ class BrokerTests(unittest.TestCase):
                 with _running_server(directory, service) as path:
                     missing_home = os.path.join(existing_home, "missing")
                     with patch(
-                        "passbro.broker.tempfile.mkdtemp",
+                        "keepassbro.broker.tempfile.mkdtemp",
                         side_effect=record_tempdir,
                     ) as mkdtemp, patch(
-                        "passbro.broker._DEFAULT_HOME", missing_home
+                        "keepassbro.broker._DEFAULT_HOME", missing_home
                     ):
                         first = _request(path, self.request)
                         with patch(
-                            "passbro.broker._DEFAULT_HOME", existing_home
+                            "keepassbro.broker._DEFAULT_HOME", existing_home
                         ):
                             second = _request(path, self.request)
 
@@ -807,7 +807,7 @@ class BrokerTests(unittest.TestCase):
         command_env = self.runner.calls[0][1]["env"]
         self.assertEqual(command_env["PATH"], broker._COMMAND_PATH)
         self.assertEqual(command_env["HOME"], "/nonexistent")
-        self.assertTrue(Path(command_env["TMPDIR"]).name.startswith("passbro-"))
+        self.assertTrue(Path(command_env["TMPDIR"]).name.startswith("keepassbro-"))
         self.assertFalse(Path(command_env["TMPDIR"]).exists())
         self.assertEqual(command_env["SERVICE_TOKEN"], "secret-value")
         self.assertNotIn("client-value", command_env.values())
@@ -852,7 +852,7 @@ class BrokerTests(unittest.TestCase):
         command_env = self.runner.calls[0][1]["env"]
         self.assertEqual(command_env["HOME"], "/client/home")
         self.assertEqual(command_env["API_REGION"], private_value)
-        self.assertTrue(Path(command_env["TMPDIR"]).name.startswith("passbro-"))
+        self.assertTrue(Path(command_env["TMPDIR"]).name.startswith("keepassbro-"))
         self.assertFalse(Path(command_env["TMPDIR"]).exists())
         prompt_env = self.prompter.requests[0]["pass_env"]
         self.assertEqual(prompt_env, request["pass_env"])
@@ -893,13 +893,13 @@ class BrokerTests(unittest.TestCase):
         shell_lines = base64.b64decode(shell_response["stdout_b64"]).decode().splitlines()
         self.assertEqual(shell_lines[0], broker._COMMAND_PATH)
         self.assertEqual(shell_lines[1], "/nonexistent")
-        self.assertTrue(Path(shell_lines[2]).name.startswith("passbro-"))
+        self.assertTrue(Path(shell_lines[2]).name.startswith("keepassbro-"))
         self.assertFalse(Path(shell_lines[2]).exists())
 
         python_lines = base64.b64decode(python_response["stdout_b64"]).decode().splitlines()
         self.assertEqual(python_lines[0], broker._COMMAND_PATH)
         self.assertEqual(python_lines[1], "/nonexistent")
-        self.assertTrue(Path(python_lines[2]).name.startswith("passbro-"))
+        self.assertTrue(Path(python_lines[2]).name.startswith("keepassbro-"))
         self.assertEqual(python_lines[3], "0o700")
         self.assertEqual(python_lines[4], "0")
         self.assertFalse(Path(python_lines[2]).exists())
@@ -1237,7 +1237,7 @@ class BrokerTests(unittest.TestCase):
     def test_client_path_is_ignored_for_command_resolution(self):
         service = self._make_broker(["once"])
         request = dict(self.request)
-        command_name = "passbro-path-ignored-test-command"
+        command_name = "keepassbro-path-ignored-test-command"
         request["argv"] = [command_name, "--check"]
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1260,12 +1260,12 @@ class BrokerTests(unittest.TestCase):
             cwd = Path(directory) / "work"
             binary_directory = cwd / "bin"
             binary_directory.mkdir(parents=True)
-            executable = binary_directory / "passbro-command"
+            executable = binary_directory / "keepassbro-command"
             executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             executable.chmod(0o700)
             request = dict(
                 self.request,
-                argv=["./bin/passbro-command", "--check"],
+                argv=["./bin/keepassbro-command", "--check"],
                 cwd=os.fspath(cwd),
             )
 
@@ -1332,7 +1332,7 @@ class BrokerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory) / "work"
             cwd.mkdir()
-            executable = cwd / "passbro-cwd-only-test-command"
+            executable = cwd / "keepassbro-cwd-only-test-command"
             executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             executable.chmod(0o700)
 
@@ -1355,14 +1355,14 @@ class BrokerTests(unittest.TestCase):
             second_dir = Path(directory) / "second"
             for target in (first_dir, second_dir):
                 (target / "bin").mkdir(parents=True)
-                executable = target / "bin" / "passbro-command"
+                executable = target / "bin" / "keepassbro-command"
                 executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 executable.chmod(0o700)
             cwd_link = Path(directory) / "work-link"
             cwd_link.symlink_to(first_dir, target_is_directory=True)
             request = dict(
                 self.request,
-                argv=["./bin/passbro-command"],
+                argv=["./bin/keepassbro-command"],
                 cwd=os.fspath(cwd_link),
             )
 
@@ -1440,7 +1440,7 @@ class BrokerTests(unittest.TestCase):
                     return path
 
                 with patch(
-                    "passbro.broker.tempfile.mkdtemp", side_effect=record_tempdir
+                    "keepassbro.broker.tempfile.mkdtemp", side_effect=record_tempdir
                 ):
                     response = _request(path, request)
 
@@ -1519,8 +1519,8 @@ class BrokerTests(unittest.TestCase):
     def test_unresolvable_executable_fails_without_prompt_or_reference(self):
         service = self._make_broker(["once"])
         request = dict(self.request)
-        request["argv"] = ["passbro-command-that-does-not-exist"]
-        request["client_env"] = {"PATH": "/missing/passbro/path"}
+        request["argv"] = ["keepassbro-command-that-does-not-exist"]
+        request["client_env"] = {"PATH": "/missing/keepassbro/path"}
 
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
@@ -1557,7 +1557,7 @@ class BrokerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
                 with patch(
-                    "passbro.broker._peer_credentials",
+                    "keepassbro.broker._peer_credentials",
                     return_value=(1234, os.getuid() + 1, os.getgid()),
                 ):
                     response = _request(path, self.request)
@@ -1642,8 +1642,8 @@ class BrokerTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 with _running_server(directory, service) as path:
                     with patch(
-                        "passbro.broker._DEFAULT_HOME", existing_home
-                    ), patch("passbro.broker.tempfile.mkdtemp") as mkdtemp:
+                        "keepassbro.broker._DEFAULT_HOME", existing_home
+                    ), patch("keepassbro.broker.tempfile.mkdtemp") as mkdtemp:
                         response = _request(path, self.request)
 
         self.assertEqual(response["error"], "internal_error")
@@ -1713,7 +1713,7 @@ class BrokerTests(unittest.TestCase):
         service = self._make_broker(["once"])
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
-                with patch("passbro.broker._REQUEST_TIMEOUT_SECONDS", 0.05):
+                with patch("keepassbro.broker._REQUEST_TIMEOUT_SECONDS", 0.05):
                     response = _request_raw(path, b'{"op":')
 
         self.assertEqual(response["error"], "bad_request")
@@ -1773,7 +1773,7 @@ class BrokerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
                 with patch(
-                    "passbro.broker.shutil.rmtree",
+                    "keepassbro.broker.shutil.rmtree",
                     side_effect=PermissionError("not removable"),
                 ):
                     response = _request(path, self.request)
@@ -1816,7 +1816,7 @@ class BrokerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
                 with patch(
-                    "passbro.broker._peer_credentials",
+                    "keepassbro.broker._peer_credentials",
                     side_effect=OSError("unavailable"),
                 ):
                     response = _request_raw(path, payload)
@@ -1830,13 +1830,13 @@ class BrokerTests(unittest.TestCase):
             server = broker.create_server(Path(directory) / "agent.sock", service)
             try:
                 output = io.StringIO()
-                with patch("passbro.broker.sys.stderr", output):
+                with patch("keepassbro.broker.sys.stderr", output):
                     server.handle_error(None, None)
             finally:
                 server.server_close()
                 Path(directory, "agent.sock").unlink()
 
-        self.assertEqual(output.getvalue(), "passbro: request handler failed\n")
+        self.assertEqual(output.getvalue(), "keepassbro: request handler failed\n")
 
     def test_socket_directory_and_socket_modes(self):
         service = self._make_broker()
@@ -1936,9 +1936,9 @@ class AgentCommandTests(unittest.TestCase):
 
         stderr = io.StringIO()
         with (
-            patch("passbro.cli.getpass", side_effect=passwords) as password,
-            patch("passbro.cli._open_vault", side_effect=open_vault) as open_call,
-            patch("passbro.broker.serve") as serve,
+            patch("keepassbro.cli.getpass", side_effect=passwords) as password,
+            patch("keepassbro.cli._open_vault", side_effect=open_vault) as open_call,
+            patch("keepassbro.broker.serve") as serve,
             patch("sys.stderr", stderr),
         ):
             try:
@@ -1964,10 +1964,10 @@ class AgentCommandTests(unittest.TestCase):
         output = self._child(passwords)[-1]
         self.assertNotIn("tag", output)
 
-        self.tags = (3, ["passbro-onse", "passbro\x1b[2J"])
+        self.tags = (3, ["keepassbro-onse", "keepassbro\x1b[2J"])
         output = self._child(passwords)[-1]
-        self.assertIn("Entries tagged passbro-once (no 1-hour grants): 3", output)
-        self.assertIn("Unknown tags, ignored: passbro-onse, passbro\\x1b[2J.", output)
+        self.assertIn("Entries tagged keepassbro-once (no 1-hour grants): 3", output)
+        self.assertIn("Unknown tags, ignored: keepassbro-onse, keepassbro\\x1b[2J.", output)
         self.assertNotIn("\x1b[2J", output)
 
     def test_agent_ready_callback_reports_socket(self):
@@ -1975,7 +1975,7 @@ class AgentCommandTests(unittest.TestCase):
         error, _password, _open_call, serve, _output = self._child(["fake-password", _FAKE_PIN, _FAKE_PIN])
         with (
             patch("sys.stderr", stderr),
-            patch("passbro.console.Console.start") as start_console,
+            patch("keepassbro.console.Console.start") as start_console,
         ):
             serve.call_args.kwargs["on_ready"]("/run/agent.sock")
 

@@ -11,8 +11,8 @@ import time
 import unittest
 from unittest.mock import call, Mock, patch
 
-from passbro import broker, client
-from passbro.prompt import Pin, Prompter
+from keepassbro import broker, client
+from keepassbro.prompt import Pin, Prompter
 
 
 @contextmanager
@@ -180,14 +180,14 @@ class ClientTests(unittest.TestCase):
     def test_request_rejects_data_after_response_newline(self):
         connection = Mock()
         connection.recv.return_value = b'{"ok":true}\nextra'
-        with patch("passbro.client.socket.socket", return_value=connection):
+        with patch("keepassbro.client.socket.socket", return_value=connection):
             with self.assertRaises(client.ClientError):
                 client.request({"op": "ls"}, socket_path="/tmp/agent.sock")
 
     def test_socket_timeout_is_client_error_and_read_timeout_is_cleared(self):
         connection = Mock()
         connection.recv.side_effect = socket.timeout
-        with patch("passbro.client.socket.socket", return_value=connection):
+        with patch("keepassbro.client.socket.socket", return_value=connection):
             with self.assertRaises(client.ClientError):
                 client.request({"op": "ls"}, socket_path="/tmp/agent.sock")
 
@@ -266,7 +266,7 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(results["second"]["ok"])
 
     def test_socket_creation_failure_raises_agent_unavailable(self):
-        with patch("passbro.client.socket.socket", side_effect=OSError):
+        with patch("keepassbro.client.socket.socket", side_effect=OSError):
             with self.assertRaises(client.AgentUnavailable):
                 client.request({"op": "ls"}, socket_path="/tmp/agent.sock")
 
@@ -279,13 +279,13 @@ class ClientTests(unittest.TestCase):
     def test_default_socket_path_uses_override_then_runtime_directory(self):
         self.assertEqual(
             client.default_socket_path(
-                {"PASSBRO_SOCK": "/tmp/custom.sock", "XDG_RUNTIME_DIR": "/run/user/1"}
+                {"KEEPASSBRO_SOCK": "/tmp/custom.sock", "XDG_RUNTIME_DIR": "/run/user/1"}
             ),
             Path("/tmp/custom.sock"),
         )
         self.assertEqual(
             client.default_socket_path({"XDG_RUNTIME_DIR": "/run/user/1"}),
-            Path("/run/user/1/passbro/agent.sock"),
+            Path("/run/user/1/keepassbro/agent.sock"),
         )
         with self.assertRaises(RuntimeError):
             client.default_socket_path({})

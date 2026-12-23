@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from passbro.runner import run
+from keepassbro.runner import run
 
 
 class RunnerTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class RunnerTests(unittest.TestCase):
             "print('ready', flush=True); "
             "time.sleep(30)"
         )
-        with patch("passbro.runner._TERM_GRACE_SECONDS", 0.1):
+        with patch("keepassbro.runner._TERM_GRACE_SECONDS", 0.1):
             result = run(
                 [sys.executable, "-c", code],
                 env=os.environ.copy(),
@@ -57,8 +57,8 @@ class RunnerTests(unittest.TestCase):
             script = f"setsid -f sh -c {shlex.quote(child_script)} & echo hi"
             try:
                 with (
-                    patch("passbro.runner._TERM_GRACE_SECONDS", 0.1),
-                    patch("passbro.runner._KILL_GRACE_SECONDS", 0.1),
+                    patch("keepassbro.runner._TERM_GRACE_SECONDS", 0.1),
+                    patch("keepassbro.runner._KILL_GRACE_SECONDS", 0.1),
                 ):
                     started = time.monotonic()
                     result = run(
@@ -88,7 +88,7 @@ class RunnerTests(unittest.TestCase):
                 f"trap 'wait; exit 0' TERM; sleep 30 & "
                 f"echo $! > {shlex.quote(str(pid_file))}; echo ready; wait"
             )
-            with patch("passbro.runner._TERM_GRACE_SECONDS", 0.1):
+            with patch("keepassbro.runner._TERM_GRACE_SECONDS", 0.1):
                 result = run(
                     ["sh", "-c", script],
                     env=os.environ.copy(),
@@ -152,9 +152,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_passes_environment_to_command(self):
         child_env = os.environ.copy()
-        child_env["PASSBRO_RUNNER_TEST"] = "reached-child"
+        child_env["KEEPASSBRO_RUNNER_TEST"] = "reached-child"
         result = run(
-            ["sh", "-c", "printf '%s' \"$PASSBRO_RUNNER_TEST\""],
+            ["sh", "-c", "printf '%s' \"$KEEPASSBRO_RUNNER_TEST\""],
             env=child_env,
             cwd=None,
             timeout=5,
@@ -210,7 +210,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_missing_command_returns_127_and_message(self):
         result = run(
-            ["passbro-command-that-does-not-exist"],
+            ["keepassbro-command-that-does-not-exist"],
             env=os.environ.copy(),
             cwd=None,
             timeout=5,
@@ -224,7 +224,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_missing_command_message_obeys_output_limit(self):
         result = run(
-            ["passbro-command-that-does-not-exist"],
+            ["keepassbro-command-that-does-not-exist"],
             env=os.environ.copy(),
             cwd=None,
             timeout=5,
@@ -300,8 +300,8 @@ class RunnerTests(unittest.TestCase):
             "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
             "os.write(1, b'ready'); time.sleep(30)"
         )
-        with patch("passbro.runner.subprocess.Popen", side_effect=capture_process):
-            with patch("passbro.runner.os.read", side_effect=fail_on_output_pipe):
+        with patch("keepassbro.runner.subprocess.Popen", side_effect=capture_process):
+            with patch("keepassbro.runner.os.read", side_effect=fail_on_output_pipe):
                 with self.assertRaisesRegex(RuntimeError, "read failed"):
                     run(
                         [sys.executable, "-c", code],
@@ -345,9 +345,9 @@ class RunnerTests(unittest.TestCase):
         started = time.monotonic()
         cpu_started = time.process_time()
         with (
-            patch("passbro.runner._TERM_GRACE_SECONDS", 0.05),
-            patch("passbro.runner._KILL_GRACE_SECONDS", 0.05),
-            patch("passbro.runner._signal_process_group"),
+            patch("keepassbro.runner._TERM_GRACE_SECONDS", 0.05),
+            patch("keepassbro.runner._KILL_GRACE_SECONDS", 0.05),
+            patch("keepassbro.runner._signal_process_group"),
         ):
             result = run(
                 ["sh", "-c", script],
@@ -366,10 +366,10 @@ class RunnerTests(unittest.TestCase):
 
     def test_signal_permission_error_keeps_timeout_timers_running(self):
         with (
-            patch("passbro.runner._TERM_GRACE_SECONDS", 0.05),
-            patch("passbro.runner._KILL_GRACE_SECONDS", 0.05),
+            patch("keepassbro.runner._TERM_GRACE_SECONDS", 0.05),
+            patch("keepassbro.runner._KILL_GRACE_SECONDS", 0.05),
             patch(
-                "passbro.runner.os.killpg",
+                "keepassbro.runner.os.killpg",
                 side_effect=PermissionError("signal denied"),
             ) as killpg,
         ):
@@ -406,10 +406,10 @@ class RunnerTests(unittest.TestCase):
 
         code = "import os, time; os.write(1, b'ready'); time.sleep(0.1)"
         with (
-            patch("passbro.runner.subprocess.Popen", side_effect=capture_process),
-            patch("passbro.runner.os.read", side_effect=fail_on_output_pipe),
+            patch("keepassbro.runner.subprocess.Popen", side_effect=capture_process),
+            patch("keepassbro.runner.os.read", side_effect=fail_on_output_pipe),
             patch(
-                "passbro.runner.os.killpg",
+                "keepassbro.runner.os.killpg",
                 side_effect=PermissionError("signal denied"),
             ),
         ):

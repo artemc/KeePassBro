@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pykeepass import PyKeePass
 
-from passbro.vault import Ambiguous, NoSuchEntry, NoSuchField, Vault
+from keepassbro.vault import Ambiguous, NoSuchEntry, NoSuchField, Vault
 from tests.make_fake_db import make
 
 
@@ -30,8 +30,8 @@ class VaultTests(unittest.TestCase):
         shutil.copy(self.path, path)
         database = PyKeePass(str(path), password=self.password)
         for title, tags in (
-            ("api-key", ["prod", " PassBro-Once "]),
-            ("admin", ["passbro-onse"]),
+            ("api-key", ["prod", " KeePassBro-Once "]),
+            ("admin", ["keepassbro-onse"]),
         ):
             next(e for e in database.entries if e.title == title).tags = tags
         database.save()
@@ -39,7 +39,7 @@ class VaultTests(unittest.TestCase):
         self.assertTrue(vault.asks_every_time("porkbun/api-key/password"))
         self.assertTrue(vault.asks_every_time("porkbun/api-key/api-secret"))
         self.assertFalse(vault.asks_every_time("router/admin/password"))
-        self.assertEqual(vault.tag_summary(), (1, ["passbro-onse"]))
+        self.assertEqual(vault.tag_summary(), (1, ["keepassbro-onse"]))
         self.assertFalse(self.vault.asks_every_time("porkbun/api-key/password"))
         self.assertEqual(self.vault.tag_summary(), (0, []))
 

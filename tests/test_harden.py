@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from passbro import cli, harden
+from keepassbro import cli, harden
 from tests.make_fake_db import make
 
 
@@ -28,7 +28,7 @@ class _ExitRequested(Exception):
 class HardenProcessTests(unittest.TestCase):
     def test_missing_process_control_library_is_reported(self):
         with patch(
-            "passbro.harden.ctypes.CDLL",
+            "keepassbro.harden.ctypes.CDLL",
             side_effect=OSError("libc is unavailable"),
         ):
             with self.assertRaisesRegex(
@@ -37,7 +37,7 @@ class HardenProcessTests(unittest.TestCase):
                 harden.harden_process()
 
     def test_missing_prctl_is_reported(self):
-        with patch("passbro.harden.ctypes.CDLL", return_value=object()):
+        with patch("keepassbro.harden.ctypes.CDLL", return_value=object()):
             with self.assertRaisesRegex(
                 RuntimeError, "cannot disable process dumps: prctl is unavailable"
             ):
@@ -49,9 +49,9 @@ class HardenProcessTests(unittest.TestCase):
         setrlimit = Mock()
 
         with (
-            patch("passbro.harden.ctypes.CDLL", return_value=libc),
-            patch("passbro.harden.ctypes.get_errno", return_value=errno.EPERM),
-            patch("passbro.harden.resource.setrlimit", setrlimit),
+            patch("keepassbro.harden.ctypes.CDLL", return_value=libc),
+            patch("keepassbro.harden.ctypes.get_errno", return_value=errno.EPERM),
+            patch("keepassbro.harden.resource.setrlimit", setrlimit),
         ):
             with self.assertRaisesRegex(RuntimeError, "cannot disable process dumps"):
                 harden.harden_process()
@@ -64,9 +64,9 @@ class HardenProcessTests(unittest.TestCase):
         libc.prctl = Mock(return_value=0)
 
         with (
-            patch("passbro.harden.ctypes.CDLL", return_value=libc),
+            patch("keepassbro.harden.ctypes.CDLL", return_value=libc),
             patch(
-                "passbro.harden.resource.setrlimit",
+                "keepassbro.harden.resource.setrlimit",
                 side_effect=OSError(errno.EPERM, "blocked"),
             ) as setrlimit,
         ):
@@ -80,7 +80,7 @@ class HardenProcessTests(unittest.TestCase):
         libc = type("Libc", (), {})()
         libc.prctl = Mock(return_value=0)
 
-        with patch("passbro.harden.ctypes.CDLL", return_value=libc):
+        with patch("keepassbro.harden.ctypes.CDLL", return_value=libc):
             harden.set_parent_death_signal(signal.SIGTERM)
 
         libc.prctl.assert_called_once_with(
@@ -92,8 +92,8 @@ class HardenProcessTests(unittest.TestCase):
         libc.prctl = Mock(return_value=-1)
 
         with (
-            patch("passbro.harden.ctypes.CDLL", return_value=libc),
-            patch("passbro.harden.ctypes.get_errno", return_value=errno.EPERM),
+            patch("keepassbro.harden.ctypes.CDLL", return_value=libc),
+            patch("keepassbro.harden.ctypes.get_errno", return_value=errno.EPERM),
         ):
             with self.assertRaisesRegex(
                 RuntimeError, "cannot set parent-death signal"
@@ -107,11 +107,11 @@ class HardenProcessTests(unittest.TestCase):
     def test_cli_reports_hardening_failure_before_database_or_password(self):
         with (
             patch(
-                "passbro.harden.harden_process",
+                "keepassbro.harden.harden_process",
                 side_effect=RuntimeError("process protection failed"),
             ) as protect,
-            patch("passbro.cli.getpass") as getpass,
-            patch("passbro.broker.serve") as serve,
+            patch("keepassbro.cli.getpass") as getpass,
+            patch("keepassbro.broker.serve") as serve,
             patch("sys.stderr", new_callable=io.StringIO) as stderr,
         ):
             result = cli.main(["agent", "--db", "/missing/test.kdbx"])
@@ -136,12 +136,12 @@ class HardenProcessTests(unittest.TestCase):
                 super().flush()
 
         with (
-            patch("passbro.harden.harden_process"),
+            patch("keepassbro.harden.harden_process"),
             patch(
-                "passbro.cli.os.fork",
+                "keepassbro.cli.os.fork",
                 side_effect=lambda: events.append("fork") or 4321,
             ),
-            patch("passbro.cli.os.waitpid", return_value=(4321, 2 << 8)),
+            patch("keepassbro.cli.os.waitpid", return_value=(4321, 2 << 8)),
             patch("signal.signal", return_value=signal.SIG_DFL),
             patch("sys.stdout", FlushProbe("stdout")),
             patch("sys.stderr", FlushProbe("stderr")),
@@ -163,17 +163,17 @@ class HardenProcessTests(unittest.TestCase):
                 return signal.SIG_DFL
 
             with (
-                patch("passbro.harden.harden_process"),
-                patch("passbro.cli.os.fork", return_value=0),
+                patch("keepassbro.harden.harden_process"),
+                patch("keepassbro.cli.os.fork", return_value=0),
                 patch(
-                    "passbro.harden.set_parent_death_signal",
+                    "keepassbro.harden.set_parent_death_signal",
                     side_effect=death_signal_error,
                 ),
                 patch(
-                    "passbro.cli.os.getppid",
+                    "keepassbro.cli.os.getppid",
                     return_value=os.getpid() + int(parent_exited),
                 ),
-                patch("passbro.cli.os._exit", side_effect=fake_exit),
+                patch("keepassbro.cli.os._exit", side_effect=fake_exit),
                 patch("signal.signal", side_effect=fake_signal),
                 patch.object(cli, "_agent_child", side_effect=child),
                 patch("sys.stdout", new_callable=io.StringIO),
@@ -211,7 +211,7 @@ class HardenProcessTests(unittest.TestCase):
     def test_real_fork_child_never_returns_to_calling_process(self):
         source = (
             "import os, sys\n"
-            "from passbro import cli\n"
+            "from keepassbro import cli\n"
             "marker, mode = sys.argv[1:]\n"
             "def child(_database_path, _scrub):\n"
             "    with open(marker, 'a', encoding='ascii') as output:\n"
@@ -421,7 +421,7 @@ class HardenProcessTests(unittest.TestCase):
         source = (
             "import ctypes, sys\n"
             "if sys.argv[1] == 'yes':\n"
-            "    from passbro.harden import harden_process\n"
+            "    from keepassbro.harden import harden_process\n"
             "    harden_process()\n"
             "value = ctypes.create_string_buffer(b'FAKE-review-value-777')\n"
             "host_file = open('/etc/hostname', 'rb')\n"
@@ -448,7 +448,7 @@ class HardenProcessTests(unittest.TestCase):
     def _start_before_hardening(self, fork_child):
         source = (
             "import ctypes, os, sys\n"
-            "from passbro.harden import harden_process\n"
+            "from keepassbro.harden import harden_process\n"
             "print('ready', flush=True)\n"
             "sys.stdin.buffer.readline()\n"
             "harden_process()\n"
@@ -505,8 +505,8 @@ class HardenedAgentTests(unittest.TestCase):
             environment.update(
                 {
                     "NO_COLOR": "1",
-                    "PASSBRO_SOCK": os.fspath(socket_path),
-                    "PASSBRO_LOG": os.fspath(log_path),
+                    "KEEPASSBRO_SOCK": os.fspath(socket_path),
+                    "KEEPASSBRO_LOG": os.fspath(log_path),
                     "TERM": "dumb",
                 }
             )
@@ -516,7 +516,7 @@ class HardenedAgentTests(unittest.TestCase):
                     [
                         sys.executable,
                         "-m",
-                        "passbro",
+                        "keepassbro",
                         "agent",
                         "--db",
                         os.fspath(database_path),
@@ -562,7 +562,7 @@ class HardenedAgentTests(unittest.TestCase):
                         [
                             sys.executable,
                             "-m",
-                            "passbro",
+                            "keepassbro",
                             "run",
                             "--why",
                             "check child process access",
@@ -614,8 +614,8 @@ class HardenedAgentTests(unittest.TestCase):
             environment.update(
                 {
                     "NO_COLOR": "1",
-                    "PASSBRO_SOCK": os.fspath(socket_path),
-                    "PASSBRO_LOG": os.fspath(log_path),
+                    "KEEPASSBRO_SOCK": os.fspath(socket_path),
+                    "KEEPASSBRO_LOG": os.fspath(log_path),
                     "TERM": "dumb",
                 }
             )
@@ -626,7 +626,7 @@ class HardenedAgentTests(unittest.TestCase):
                     [
                         sys.executable,
                         "-m",
-                        "passbro",
+                        "keepassbro",
                         "agent",
                         "--db",
                         os.fspath(database_path),
@@ -672,7 +672,7 @@ class HardenedAgentTests(unittest.TestCase):
                     last_line = owner_output.read_text(encoding="utf-8").splitlines()[-1]
                     self.assertEqual(
                         last_line,
-                        f"\u2022 passbro agent stopped (signal {signal.SIGTERM})",
+                        f"\u2022 keepassbro agent stopped (signal {signal.SIGTERM})",
                     )
                 finally:
                     if agent.poll() is None:
@@ -700,8 +700,8 @@ class HardenedAgentTests(unittest.TestCase):
                 environment.update(
                     {
                         "NO_COLOR": "1",
-                        "PASSBRO_SOCK": os.fspath(socket_path),
-                        "PASSBRO_LOG": os.fspath(log_path),
+                        "KEEPASSBRO_SOCK": os.fspath(socket_path),
+                        "KEEPASSBRO_LOG": os.fspath(log_path),
                         "TERM": "dumb",
                     }
                 )
@@ -711,7 +711,7 @@ class HardenedAgentTests(unittest.TestCase):
                         [
                             sys.executable,
                             "-m",
-                            "passbro",
+                            "keepassbro",
                             "agent",
                             "--db",
                             os.fspath(database_path),
@@ -740,7 +740,7 @@ class HardenedAgentTests(unittest.TestCase):
                             ).splitlines()[-1]
                             self.assertEqual(
                                 last_line,
-                                f"\u2022 passbro agent stopped (signal {stop_signal})",
+                                f"\u2022 keepassbro agent stopped (signal {stop_signal})",
                             )
                     finally:
                         if agent.poll() is None:
@@ -759,8 +759,8 @@ class HardenedAgentTests(unittest.TestCase):
             sitecustomize = directory_path / "sitecustomize.py"
             sitecustomize.write_text(
                 "import os, time\n"
-                "open(os.environ['PASSBRO_TEST_READY'], 'wb').close()\n"
-                "while not os.path.exists(os.environ['PASSBRO_TEST_RELEASE']):\n"
+                "open(os.environ['KEEPASSBRO_TEST_READY'], 'wb').close()\n"
+                "while not os.path.exists(os.environ['KEEPASSBRO_TEST_RELEASE']):\n"
                 "    time.sleep(0.005)\n"
             )
             environment = dict(os.environ)
@@ -771,8 +771,8 @@ class HardenedAgentTests(unittest.TestCase):
             environment.update(
                 {
                     "NO_COLOR": "1",
-                    "PASSBRO_TEST_READY": os.fspath(ready_path),
-                    "PASSBRO_TEST_RELEASE": os.fspath(release_path),
+                    "KEEPASSBRO_TEST_READY": os.fspath(ready_path),
+                    "KEEPASSBRO_TEST_RELEASE": os.fspath(release_path),
                     "TERM": "dumb",
                 }
             )
@@ -782,7 +782,7 @@ class HardenedAgentTests(unittest.TestCase):
                     [
                         sys.executable,
                         "-m",
-                        "passbro",
+                        "keepassbro",
                         "agent",
                         "--db",
                         "/unused/test.kdbx",

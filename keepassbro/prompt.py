@@ -12,11 +12,11 @@ import termios
 import time
 import unicodedata
 
-from passbro.term import CYAN as _CYAN, DIM as _DIM
-from passbro.term import GREEN as _GREEN, HEADER as _HEADER, RED as _RED
-from passbro.term import SOFT_YELLOW as _SOFT_YELLOW
-from passbro.term import YELLOW as _YELLOW, hidden_input, paint, status_line
-from passbro.term import set_title, use_color
+from keepassbro.term import CYAN as _CYAN, DIM as _DIM
+from keepassbro.term import GREEN as _GREEN, HEADER as _HEADER, RED as _RED
+from keepassbro.term import SOFT_YELLOW as _SOFT_YELLOW
+from keepassbro.term import YELLOW as _YELLOW, hidden_input, paint, status_line
+from keepassbro.term import set_title, use_color
 
 
 _TIMEOUT = object()
@@ -38,9 +38,9 @@ _MAX_PENDING_DISPLAY_EVENTS = 50
 _MAX_WIDTH = 72
 _LABEL_WIDTH = 11
 
-IDLE_TITLE = "passbro"
+IDLE_TITLE = "keepassbro"
 # Plain ASCII, so that every font can show it.
-QUESTION_TITLES = ("[?] passbro: approve?", "[ ] passbro: approve?")
+QUESTION_TITLES = ("[?] keepassbro: approve?", "[ ] keepassbro: approve?")
 _BLINK_SECONDS = 1
 IDLE_TEXT = "Waiting for requests. Type ? for commands, Ctrl+C to stop."
 _ANSWERS = "[n / y<PIN> / h<PIN>]: "
@@ -120,7 +120,7 @@ class Prompter:
     mapping), ``pass_env`` (the explicitly forwarded environment variables),
     ``argv`` (the exact command argument vector), and an optional
     ``request_number`` used to label the prompt and its status lines. An
-    optional ``script`` (a ``passbro.script.Script``) is described in the
+    optional ``script`` (a ``keepassbro.script.Script``) is described in the
     question and shown in full by the answer ``v``. Content other than that
     approved last time for the same path is marked. ``hour_allowed=False``
     takes the hour choice away because of the command, ``once_only``
@@ -941,7 +941,7 @@ class Prompter:
             lines.append(
                 self._field(
                     "",
-                    "tagged passbro-once, 1 hour is not offered: "
+                    "tagged keepassbro-once, 1 hour is not offered: "
                     + self._safe_text(", ".join(request["once_only"])),
                     _YELLOW,
                 )
