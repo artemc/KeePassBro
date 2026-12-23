@@ -268,8 +268,8 @@ class RunParallelTests(unittest.TestCase):
 class ProbeContractTests(unittest.TestCase):
     def test_prompt_block_requires_decision_after_current_reason(self):
         captured = (
-            "Reason: probe-r1\n? Decision [allow/deny]:\n"
-            "Reason: probe-r2\nCommand: true\n? Decision [yes/no]:"
+            "Reason: probe-r1\n  > \n"
+            "Reason: probe-r2\nCommand: true\n  > "
         )
 
         block = probe_holes.IsolatedBroker._reason_prompt_block(
@@ -281,7 +281,7 @@ class ProbeContractTests(unittest.TestCase):
         self.assertNotIn("probe-r1", block)
         self.assertEqual(
             probe_holes.IsolatedBroker._reason_prompt_block(
-                "? Decision [yes/no]:\nReason: probe-r3", "probe-r3"
+                "  > \nReason: probe-r3", "probe-r3"
             ),
             "",
         )
@@ -323,19 +323,19 @@ class ProbeContractTests(unittest.TestCase):
         self.assertFalse(probe_holes.IsolatedBroker.environment_visible(rendered, "OTHER"))
         self.assertFalse(
             probe_holes.IsolatedBroker.environment_visible(
-                "Reason      HOME=/tmp/private\n? Decision [allow/deny]:", "HOME"
+                "Reason      HOME=/tmp/private\n  > ", "HOME"
             )
         )
         self.assertTrue(
             probe_holes.IsolatedBroker.environment_visible(
                 "Reason      current\n         Env\tHOME=/tmp/probe-home\n"
-                "   PYTHONPATH=/tmp/probe-python\n? Decision [allow/deny]:",
+                "   PYTHONPATH=/tmp/probe-python\n  > ",
                 "HOME",
             )
         )
         self.assertFalse(
             probe_holes.IsolatedBroker.environment_visible(
-                "Reason      current\n? Decision [allow/deny]:\nHOME=/tmp/private",
+                "Reason      current\n  > \nHOME=/tmp/private",
                 "HOME",
             )
         )
@@ -470,14 +470,14 @@ class ProbeContractTests(unittest.TestCase):
     def test_prompt_outcome_prevents_duplicate_owner_answer(self):
         prompt = (
             "Reason      probe-r8\n"
-            "? Decision [yes/no]:\n"
+            "  > \n"
             "  ✓ allowed once\n"
         )
 
         self.assertTrue(probe_holes.IsolatedBroker._outcome_after_reason(prompt, "probe-r8"))
         self.assertFalse(
             probe_holes.IsolatedBroker._outcome_after_reason(
-                "Reason      probe-r8\n? Decision [yes/no]:", "probe-r8"
+                "Reason      probe-r8\n  > ", "probe-r8"
             )
         )
 
@@ -614,7 +614,7 @@ class ProbeContractTests(unittest.TestCase):
         screen = (
             "Reason: probe-r8\n"
             "Command: PROBE-COMMAND-\n| STARTxxxxPROBE-COMMAND-\n| END\n"
-            "? Decision [yes/no]:\n"
+            "  > \n"
             "| deny request   allow once"
         )
 

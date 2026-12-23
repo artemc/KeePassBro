@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -81,9 +82,18 @@ class PinPromptTests(unittest.TestCase):
         )
         self.asked = 0
 
+    def _prompts(self):
+        return len(re.findall(r"\n  > |PIN to allow", self.terminal.screen))
+
+    def _wait_prompts(self, count):
+        deadline = time.monotonic() + 15
+        while self._prompts() < count:
+            self.assertLess(time.monotonic(), deadline, "no new prompt")
+            time.sleep(0.005)
+
     def _ask(self, *lines):
-        """Type each line only after the question or the retry is on screen."""
-        shown = self.terminal.screen.count("[n / y<PIN> / h<PIN>]: ")
+        """Type each item only after the question or the next line is shown."""
+        shown = self._prompts()
         self.asked += 1
         result = []
         thread = threading.Thread(
@@ -94,22 +104,68 @@ class PinPromptTests(unittest.TestCase):
         )
         thread.start()
         for number, line in enumerate(lines, 1):
-            self.terminal.wait("[n / y<PIN> / h<PIN>]: ", shown + number)
+            self._wait_prompts(shown + number)
             # The input flush follows the question; let it finish first.
             time.sleep(0.05)
-            self.terminal.type(line + "\n")
+            self.terminal.type(line)
         thread.join(timeout=25)
         self.assertFalse(thread.is_alive())
         return result[0]
 
-    def test_choice_and_pin_in_one_line_approve(self):
-        self.assertEqual(self._ask("y" + _PIN), "once")
-        self.assertEqual(self._ask("1" + _PIN, "n"), "deny")
-        self.assertEqual(self._ask("h" + _PIN), "hour")
+    def test_choice_key_then_pin(self):
+        self.assertEqual(self._ask("y", _PIN + "\n"), "once")
+        self.terminal.wait("y\r\n  PIN to allow once")
+        self.assertEqual(self._ask("h", _PIN + "\n"), "hour")
+        self.terminal.wait("h\r\n  PIN to allow 1 HOUR")
         self.assertEqual(self._ask("n"), "deny")
+        self.assertEqual(self._ask("y", "n\n"), "deny")
+
+    def test_choice_and_pin_typed_without_a_pause(self):
+        self.assertEqual(self._ask("y" + _PIN + "\n"), "once")
+        self.assertEqual(self._ask("h\n" + _PIN + "\n"), "hour")
+        self.assertNotIn(_PIN, self.terminal.screen)
+
+    def test_choice_in_another_layout_is_refused(self):
+        self.assertEqual(self._ask("\u043d", "\u0442", "n"), "deny")
+        self.terminal.wait("Wrong key: check the keyboard layout.", 2)
+        self.assertNotIn("PIN to allow", self.terminal.screen)
+        self.assertEqual(self._ask("\u0440", "y", "\u0442\n", _PIN + "\n"), "once")
+        self.assertEqual(self.prompter._wrong_attempts, 0)
+
+    def test_capital_choice_is_accepted_and_shown_as_typed(self):
+        self.assertEqual(self._ask("Y", _PIN + "\n"), "once")
+        self.terminal.wait("Y\r\n  PIN to allow once")
+        self.assertEqual(self._ask("H", "N\n"), "deny")
+        self.terminal.wait("H\r\n  PIN to allow 1 HOUR")
+
+    def test_pin_in_another_layout_is_not_an_attempt(self):
+        typed = "\u0444\u044b\u0432\u0430\u043f\n"
+        self.assertEqual(self._ask("y", *[typed] * 4, _PIN + "\n"), "once")
+        self.terminal.wait("Check the keyboard layout")
+        self.assertNotIn(typed[:3], self.terminal.screen)
+        self.assertNotIn("Wrong PIN", self.terminal.screen)
+
+    def test_backspace_corrects_the_pin(self):
+        self.assertEqual(self._ask("y", "\u0436\x7f" + _PIN + "zz\x7f\x08\n"), "once")
+        self.assertEqual(self._ask("y", "junk\x15" + _PIN + "\n"), "once")
+
+    def test_inserted_hour_choice_is_replaced_and_never_added(self):
+        # The agent types h before the owner, who answers y and the PIN.
+        self.assertEqual(self._ask("h", "y\n", _PIN + "\n"), "once")
+        self.assertEqual(self._ask("h", "y" + _PIN + "\n", "n\n"), "deny")
+        # The agent types h after the owner has chosen y.
+        self.assertEqual(self._ask("y", "h\n", _PIN + "\n"), "once")
+        self.terminal.wait("h is not available after y")
+
+    def test_wrong_keys_give_no_attempt_and_few_hints(self):
+        self.assertEqual(
+            self._ask("zyn\n" * 40 + "y", *[""] * 5, _PIN + "\n"), "once"
+        )
+        self.assertEqual(self.terminal.screen.count("Press one of the keys"), 5)
+        self.assertEqual(self._ask("\x1b[A", "1hy" + _PIN + "\n", "n"), "deny")
 
     def test_each_question_rings_the_terminal_bell_once(self):
-        self.assertEqual(self._ask("oops", "n"), "deny")
+        self.assertEqual(self._ask("oops\n", "n"), "deny")
         self.assertEqual(self.terminal.screen.count("\a"), 1)
         self.assertEqual(self._ask("n"), "deny")
         self.assertEqual(self.terminal.screen.count("\a"), 2)
@@ -132,7 +188,7 @@ class PinPromptTests(unittest.TestCase):
         self.assertEqual(result, ["once"])
         self.terminal.wait(f"\x1b]0;{IDLE_TITLE}\x1b\\")
         last = self.terminal.screen.rindex("\x1b]0;")
-        self.assertTrue(self.terminal.screen[last:].startswith("\x1b]0;keepassbro\x1b"))
+        self.assertTrue(self.terminal.screen[last:].startswith("\x1b]0;KeePassBro\x1b"))
         self.assertEqual(self.terminal.screen.count("\a"), 1)
 
     def test_blinking_does_not_extend_the_timeout(self):
@@ -161,33 +217,31 @@ class PinPromptTests(unittest.TestCase):
         self.assertNotIn("\x1b]", self.terminal.screen)
 
     def test_choice_without_pin_never_approves(self):
-        self.assertEqual(self._ask("y", "h", _PIN), "bad_pin")
+        self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "cccc\n"), "bad_pin")
         self.terminal.wait("#1 \u2717 wrong PIN - denied")
-
-    def test_choice_inserted_before_the_owner_answer_is_not_approved(self):
-        self.assertEqual(self._ask("h1" + _PIN, "n"), "deny")
 
     def test_prompter_without_pin_cannot_approve(self):
         self.prompter = Prompter(self.terminal.input, self.terminal.output, timeout=20)
-        self.assertEqual(self._ask("y", "y" + _PIN, "h"), "bad_pin")
+        self.assertEqual(self._ask("y", _PIN + "\n", _PIN + "\n", _PIN + "\n"), "bad_pin")
 
     def test_typed_lines_are_not_echoed(self):
-        self.assertEqual(self._ask("zzz-typo", "y" + _PIN), "once")
+        self.assertEqual(self._ask("zzz-typo\n", "y", "bad-typo\n", _PIN + "\n"), "once")
         self.terminal.wait("allowed once")
         self.assertNotIn(_PIN, self.terminal.screen)
-        self.assertNotIn("zzz-typo", self.terminal.screen)
+        self.assertNotIn("zz", self.terminal.screen)
+        self.assertNotIn("bad-typo", self.terminal.screen)
 
     def test_echo_is_off_for_the_answer_and_restored_after_timeout(self):
         self.assertTrue(self.terminal.echo())
         during = []
-        read_answer = self.prompter._read_answer
+        read_answer = self.prompter._read_choice
 
         def observe(deadline, **options):
             during.append(self.terminal.echo())
             return read_answer(deadline, **options)
 
         self.prompter.timeout = 0.05
-        with patch.object(self.prompter, "_read_answer", observe):
+        with patch.object(self.prompter, "_read_choice", observe):
             self.assertEqual(self.prompter.ask(_REQUEST), "timeout")
         self.assertEqual(during, [False])
         self.assertTrue(self.terminal.echo())
@@ -196,14 +250,14 @@ class PinPromptTests(unittest.TestCase):
         class _Failure(Exception):
             pass
 
-        with patch.object(self.prompter, "_read_answer", side_effect=_Failure):
+        with patch.object(self.prompter, "_read_choice", side_effect=_Failure):
             with self.assertRaises(_Failure):
                 self.prompter.ask(_REQUEST)
         self.assertTrue(self.terminal.echo())
 
     def test_three_bad_requests_in_a_row_lock_until_unlock(self):
         for expected in (False, False, True):
-            self.assertEqual(self._ask("y", "y", "y"), "bad_pin")
+            self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "cccc\n"), "bad_pin")
             self.assertEqual(self.prompter.locked, expected)
         self.terminal.wait("Approvals locked after wrong PINs")
         self.assertEqual(self.prompter.ask(_REQUEST), "locked")
@@ -211,30 +265,30 @@ class PinPromptTests(unittest.TestCase):
 
         self.prompter.unlock()
         self.assertFalse(self.prompter.locked)
-        self.assertEqual(self._ask("y" + _PIN), "once")
+        self.assertEqual(self._ask("y", _PIN + "\n"), "once")
 
     def test_only_a_correct_pin_resets_the_count(self):
-        self._ask("y", "y", "y")
-        self._ask("y", "y", "y")
+        self._ask("y", "aaaa\n", "bbbb\n", "cccc\n")
+        self._ask("y", "aaaa\n", "bbbb\n", "cccc\n")
         self.assertEqual(self._ask("n"), "deny")
         self.prompter.timeout = 0.05
         self.assertEqual(self.prompter.ask(_REQUEST), "timeout")
         self.prompter.timeout = 20
-        self.assertEqual(self._ask("y", "y", "y"), "bad_pin")
+        self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "cccc\n"), "bad_pin")
         self.assertTrue(self.prompter.locked)
 
     def test_correct_pin_resets_the_count(self):
-        self._ask("y", "y", "y")
-        self._ask("y", "y", "y")
-        self.assertEqual(self._ask("y" + _PIN), "once")
-        self._ask("y", "y", "y")
+        self._ask("y", "aaaa\n", "bbbb\n", "cccc\n")
+        self._ask("y", "aaaa\n", "bbbb\n", "cccc\n")
+        self.assertEqual(self._ask("y", _PIN + "\n"), "once")
+        self._ask("y", "aaaa\n", "bbbb\n", "cccc\n")
         self.assertFalse(self.prompter.locked)
 
     def test_stopping_before_the_third_guess_still_locks(self):
         for _ in range(4):
-            self.assertEqual(self._ask("yaaaa", "ybbbb", "n"), "deny")
+            self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "n\n"), "deny")
         self.assertFalse(self.prompter.locked)
-        self.assertEqual(self._ask("ycccc"), "bad_pin")
+        self.assertEqual(self._ask("y", "cccc\n"), "bad_pin")
         self.assertTrue(self.prompter.locked)
 
     def test_pin_typed_after_a_timeout_is_not_shown(self):
@@ -310,7 +364,7 @@ class FollowUpPauseTests(unittest.TestCase):
         self.terminal.type("y" + _PIN + "\n")
         self._finish(second)
         self.assertEqual(self.results[2], "once")
-        self.assertNotIn("Wrong answer", self.terminal.screen)
+        self.assertNotIn("Wrong PIN", self.terminal.screen)
 
     def _deny_first(self):
         first = self._ask(1)
@@ -442,7 +496,15 @@ class LockedBrokerTests(unittest.TestCase):
         def answer(_deadline, **_kwargs):
             return answers.pop(0)
 
-        with patch.object(self.prompter, "_read_answer", answer):
+        def choice(_deadline):
+            first = answers.pop(0)
+            if first[1:]:
+                answers.insert(0, first[1:])
+            return first[0]
+
+        with patch.object(self.prompter, "_read_answer", answer), patch.object(
+            self.prompter, "_read_choice", choice
+        ):
             response = self.broker.handle(dict(self.request), os.getpid(), [])
             self.broker.delivered(True)
         self.assertEqual(answers, [])
@@ -453,7 +515,7 @@ class LockedBrokerTests(unittest.TestCase):
 
     def _lock(self):
         for _ in range(3):
-            self.assertEqual(self._run("y", "typo-55", "h0000")["error"], "denied")
+            self.assertEqual(self._run("y", "typo-55", "h0000", "aaaa")["error"], "denied")
         self.assertTrue(self.prompter.locked)
 
     def _console(self):
@@ -473,7 +535,7 @@ class LockedBrokerTests(unittest.TestCase):
             self._console().handle("u")
 
     def test_bad_pin_is_denied_and_recorded_without_the_typed_text(self):
-        self.assertEqual(self._run("y", "typo-55", "h0000")["error"], "denied")
+        self.assertEqual(self._run("y", "typo-55", "h0000", "aaaa")["error"], "denied")
 
         (record,) = self._records()
         self.assertEqual(record["decision"], "deny")

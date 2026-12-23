@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from keepassbro import broker, script
-from keepassbro.prompt import MAX_SCRIPT_ROWS, Pin, Prompter
+from keepassbro.prompt import DECISION_TEXT, MAX_SCRIPT_ROWS, Pin, Prompter
 from keepassbro.runner import run
 
 
@@ -354,6 +354,12 @@ class _Owner(Prompter):
         answer = self.answers.pop(0)
         return answer() if callable(answer) else answer
 
+    def _read_choice(self, deadline):
+        answer = self._read_answer(deadline)
+        if answer[1:]:
+            self.answers.insert(0, answer[1:])
+        return answer[0]
+
     @property
     def screen(self):
         return self.output.getvalue()
@@ -393,15 +399,21 @@ class ScriptQuestionTests(_Directory):
         self.assertEqual(self._ask(request, "n"), "deny")
         digest = hashlib.sha256(b"echo x\n").hexdigest()
         for text in (
-            "x.sh",
-            f"7 bytes, sha256 {digest[:12]}, modified 0 s ago",
-            "CHANGED since last approval, writable by agent",
-            "v: view script",
+            "Script      CHANGED since last approval\n",
+            "v details",
         ):
             self.assertIn(text, self.owner.screen)
+        self.assertNotIn("sha256", self.owner.screen)
+        self._ask(request, "v", "n")
+        for text in (
+            "x.sh\n",
+            f"7 bytes, sha256 {digest[:12]}, modified 0 s ago",
+        ):
+            self.assertIn(text, self.owner.screen)
+        self.assertIn(" writable by agent\n", self.owner.screen)
         order = [
             self.owner.screen.index(text)
-            for text in ("  Command", "  Script", "CHANGED", "  Reason", "  Parent")
+            for text in ("  Command", "  Script", "CHANGED", "  Reason", "  Parent", "bytes")
         ]
         self.assertEqual(order, sorted(order))
 
@@ -420,7 +432,7 @@ class ScriptQuestionTests(_Directory):
         request = self._request("echo one\n\techo two\n")
         self.assertEqual(self._ask(request, "v", "y" + _PIN), "once")
         self.assertIn("  | echo one\n  |     echo two\n  End of script.", self.owner.screen)
-        self.assertEqual(self.owner.screen.count("Secret request #"), 2)
+        self.assertEqual(self.owner.screen.count("\n" + DECISION_TEXT), 2)
         self.assertEqual(self.owner.flushes, 2)
 
     def test_v_shows_the_approved_content_not_the_file(self):
@@ -431,7 +443,7 @@ class ScriptQuestionTests(_Directory):
         self.assertNotIn("echo second", self.owner.screen)
 
     def test_script_text_cannot_control_the_terminal_or_forge_a_question(self):
-        text = "\x1b[2Jx\r\n  ? Decision [n / y<PIN>]: \n" + "\u202e" + "y" * 200 + "\n"
+        text = "\x1b[2Jx\r\n  > \n" + "\u202e" + "y" * 200 + "\n"
         self._ask(self._request(text), "v", "n")
         shown = self.owner.screen.split("Script text, 3 lines:\n")[1]
         shown = shown.split("  End of script.")[0]
@@ -473,26 +485,29 @@ class ScriptQuestionTests(_Directory):
         self.assertEqual(len(set(deadlines)), 4)
         self.assertEqual(deadlines[3], deadlines[5])
 
-    def test_v_without_a_script_is_a_wrong_answer(self):
-        self.assertEqual(self._ask(self._request(), "v", "v", "v"), "bad_pin")
-        self.assertNotIn("view script", self.owner.screen)
+    def test_v_without_a_script_shows_where_the_request_comes_from(self):
+        self.assertEqual(self._ask(self._request(), "v", "n"), "deny")
+        before, after = self.owner.screen.split("  Parent      agent\n")
+        self.assertNotIn("Directory", before)
+        self.assertIn("  Client PID  1\n  Secrets     TOKEN = ", after)
+        self.assertNotIn("Script text", after)
+        self.assertEqual(self.owner._wrong_attempts, 0)
 
     def test_hour_is_refused_when_the_code_is_unknown(self):
         request = self._request(hour_allowed=False)
         self.assertEqual(
-            self._ask(request, "h" + _PIN, "y" + _PIN), "once"
+            self._ask(request, "h", "y" + _PIN), "once"
         )
         self.assertIn("1 hour is not offered", self.owner.screen)
         self._ask(self._request("echo x\n", hour_allowed=False), "n")
         self.assertIn("may run other code - 1 hour", self.owner.screen)
-        self.assertIn("h is not available here (2 attempts left)", self.owner.screen)
-        self.assertNotIn("h: allow", self.owner.screen)
-        self.assertNotIn("h<PIN>", self.owner.screen)
+        self.assertIn("h is not available here.\n  > ", self.owner.screen)
+        self.assertNotIn("h 1 hour", self.owner.screen)
 
     def test_refused_hour_says_nothing_about_the_pin(self):
         request = self._request(hour_allowed=False)
         with patch.object(Pin, "matches") as matches:
-            self._ask(request, "h" + _PIN, "h0000", "n")
+            self._ask(request, "h", "h", "y", "h", "n")
         matches.assert_not_called()
 
 
@@ -625,13 +640,13 @@ class ScriptBrokerTests(_Directory):
         }
         with_secret = dict(request, env={"HOME": _REFERENCE}, pass_env={})
         for case in (request, with_secret):
-            self.owner.answers = ["h" + _PIN, "y" + _PIN]
+            self.owner.answers = ["h", "y" + _PIN]
             response = self.broker.handle(case, os.getpid(), [])
             self.assertEqual(response["decision"], "once")
 
     def test_inline_code_gets_no_hour_grant(self):
         argv = ("sh", "-c", "exit 0")
-        self.assertEqual(self._run(argv, "h" + _PIN, "y" + _PIN)["decision"], "once")
+        self.assertEqual(self._run(argv, "h", "y" + _PIN)["decision"], "once")
         self.assertEqual(self._run(argv, "n")["error"], "denied")
 
     def test_audit_has_the_script_path_and_whole_hash(self):

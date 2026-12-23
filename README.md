@@ -23,19 +23,25 @@ only, and never shows up in the agent's output.
   socket.
 - `keepassbro run` (called by the agent) sends the command, the reason and the
   requested entries; the broker shows a confirmation prompt.
-- The owner answers `n` to deny, `y` and the PIN to allow once, or `h` and the
-  PIN to allow the same command for an hour, for example `y` followed at once by
-  the PIN, then Enter. Typed text is not shown.
+- The owner presses `n` to deny, `y` to allow once, or `h` to allow the same
+  command for an hour; no Enter is needed. `y` and `h` then ask for the PIN on a
+  line that names the choice. The key is shown as typed, the PIN is
+  not. A key in another keyboard layout is refused with a hint, and a PIN typed
+  in non-Latin letters is not counted as a wrong one.
 - Each question rings the terminal bell. The terminal decides what that does: a
   sound, a system notification or nothing, and the sound itself is chosen in its
   settings. This also works over SSH. A command approved for an hour runs
   without a bell.
-- While a question waits, the window or tab title blinks between `[?]
-  keepassbro: approve?` and `[ ] keepassbro: approve?`. Otherwise it is
-  `keepassbro`, and the previous title comes back when the broker stops.
-- If the command runs a script file, the question shows its path, size, hash and
-  age, and whether it changed since the last approval. `v` shows its text (up to
-  400 rows) and asks again; it needs no PIN. When the code is not in a file that
+- While a question waits, the window or tab title blinks between `[?] KeePassBro`
+  and `[ ] KeePassBro`. Otherwise it is `KeePassBro`, and the previous title comes
+  back when the broker stops.
+- The question shows only what the decision needs: the secret, the command and
+  the reason. Anything unusual is added in color: `RUNS AS ROOT`, a script that
+  changed since the last approval, a program the agent can replace, variables
+  passed with `--env` (except your own `HOME`).
+- `v` shows the rest and asks again; it needs no PIN: the parent process, the
+  directory, the program, all variables and, if the command runs a script file,
+  its path, size, hash, age and text (up to 400 rows). When the code is not in a file that
   the broker can identify (`sh -c`, `python3 -m`), or the interpreter may load
   more code (a virtual environment, `perl -M`, `HOME` passed to Python without
   `-s`), `h` is not offered.
@@ -92,16 +98,17 @@ PIN. Such a process can:
 - type `q` to stop the broker and show a fake master password prompt in its
   place. If the broker has stopped and you did not stop it, do not type a
   password into that terminal: open a new one;
-- change the line between the owner's keystrokes, for example turn `y` into `h`
-  with a Backspace right after it. Check the outcome line after each answer;
-  `r` revokes hour grants;
+- press keys in the owner's place. A choice can only be lowered: `h` is refused
+  after `y`, and `y` or `n` on the PIN line replaces an `h` that you did not
+  press. Before you type the PIN, read what it allows, `once` or `1 HOUR`, and
+  check the outcome line after it; `r` revokes hour grants;
 - end your question by typing `n`, so that its next request takes the place on
   the screen. A question shown within 3 seconds of the previous one says that it
   is new and ignores typing for 1.5 seconds. Before you press Enter, check the
   request number and the command;
-- guess: up to 8 wrong answers are possible between two correct ones. Choose a
+- guess: up to 8 wrong PINs are possible between two correct ones. Choose a
   PIN longer than 4 digits, better with letters;
-- lock approvals by typing wrong answers. This only blocks requests.
+- lock approvals by typing wrong PINs. This only blocks requests.
 
 Closing these needs the broker to run as a separate Unix user, in a terminal the
 agent does not control.
@@ -128,7 +135,7 @@ keepassbro agent --db ~/secrets.kdbx
 
 The broker asks for the master password, then twice for a new PIN: 4-32
 printable ASCII characters without spaces. The PIN is kept only in memory, as a
-salted hash. After three wrong answers a request is denied. Nine wrong answers
+salted hash. After three wrong PINs a request is denied. Nine wrong PINs
 with no correct PIN between them (three such requests in a row) lock approvals,
 hour grants included. Type `u` and the master password to unlock; `?` lists the
 other commands. The database is read once, at startup: `u` takes the password

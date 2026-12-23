@@ -218,7 +218,7 @@ def _choose_pin():
         if same:
             _status(
                 "\u2713",
-                "Approval PIN set. Answer y<PIN> or h<PIN> to approve.",
+                "Approval PIN set. To approve, press y or h, then type the PIN.",
                 term.GREEN,
             )
             return pin

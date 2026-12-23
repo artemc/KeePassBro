@@ -25,10 +25,12 @@ class AgentInputTests(AgentTerminalCase):
         self.terminal.wait("Unknown command.")
 
         responses = []
-        for request, answers in enumerate((("y", "hy" + PIN, "y" + PIN), ("y", "h", "y"))):
+        for request, last in enumerate((PIN, "third-typo")):
             thread, response = self._request()
-            for number, answer in enumerate(answers, 1):
-                self._answer(3 * request + number, answer + "\n")
+            self._answer(request + 1, "y")
+            for number, answer in enumerate(("typo-1", "typo-2", last), 1):
+                self.terminal.wait("PIN to allow once", 3 * request + number)
+                self.terminal.type(answer + "\n")
             self._finish(thread)
             responses += response
 
@@ -42,8 +44,7 @@ class AgentInputTests(AgentTerminalCase):
         self._start()
         for request in range(3):
             thread, response = self._request()
-            for number in range(1, 4):
-                self._answer(3 * request + number, "yzzzz\n")
+            self._answer(request + 1, "yzzzz\nzzzz\nzzzz\n")
             self._finish(thread)
             self.assertEqual(response[0]["error"], "denied")
         self.terminal.wait("Approvals locked after wrong PINs")
@@ -74,9 +75,9 @@ class AgentInputTests(AgentTerminalCase):
         with patch.dict(os.environ, {"TERM": "xterm"}):
             self._start()
         self.assertTrue(self.terminal.screen.startswith("\x1b[22;0t"))
-        self.terminal.wait("\x1b]0;keepassbro\x1b\\")
+        self.terminal.wait("\x1b]0;KeePassBro\x1b\\")
         thread, _ = self._request()
-        self.terminal.wait("keepassbro: approve?")
+        self.terminal.wait("[?] KeePassBro")
         # Even a killed broker process leaves the title restored.
         os.kill(self._child_pid(), signal.SIGKILL)
         self.agent.wait(timeout=10)
@@ -145,7 +146,7 @@ class AgentInputTests(AgentTerminalCase):
         self._wait_for(lambda: not self.terminal.echo())
         time.sleep(0.3)
         self.assertFalse(self.terminal.echo())
-        self.terminal.type("y" + PIN + "\n")
+        self.terminal.type(PIN + "\n")
         self._finish(thread)
         self.assertTrue(response[0]["ok"])
         self._assert_nothing_typed_is_visible()

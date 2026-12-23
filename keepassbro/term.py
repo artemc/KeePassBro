@@ -96,6 +96,17 @@ class _HiddenTerminal:
         self.hidden[6][termios.VEOF] = _DISABLED_CHAR
         self.depth = 0
 
+    def set_keys(self, keys):
+        """Deliver every key at once (True) or whole lines (False)."""
+        if keys:
+            self.hidden[3] &= ~termios.ICANON
+            self.hidden[6][termios.VMIN] = b"\x01"
+            self.hidden[6][termios.VTIME] = b"\x00"
+        else:
+            self.hidden[3] |= self.original[3] & termios.ICANON
+            for index in (termios.VMIN, termios.VTIME):
+                self.hidden[6][index] = self.original[6][index]
+
     def hide(self):
         """Switch to the hidden mode and discard input typed before it."""
         _set_mode(self.stream.fileno(), termios.TCSAFLUSH, self.hidden)
@@ -106,17 +117,20 @@ _DISABLED_CHAR = b"\0"
 # ``hide_input_again`` runs in a signal handler that may interrupt its holder.
 _hidden_terminals = {}
 _hidden_lock = threading.RLock()
+# Grows on each SIGCONT: a line typed halfway before the stop is lost.
+resume_count = 0
 
 
 @contextmanager
-def hidden_input(stream):
+def hidden_input(stream, keys=False):
     """Turn terminal echo and Ctrl+D off for ``stream`` until the block ends.
 
     Entering discards input typed before it. Blocks for one terminal may be
     nested, also across threads: only the outermost one saves the original
     mode and restores it, on a normal exit, an exception, or a signal that is
     turned into an exception. A stream that is not a terminal has no echo and
-    is left alone.
+    is left alone. With ``keys`` each key can be read without waiting for
+    Enter; the reader then handles Backspace itself.
     """
     original = terminal_mode(stream)
     if original is None:
@@ -131,11 +145,17 @@ def hidden_input(stream):
         terminal.depth += 1
     try:
         with _hidden_lock:
+            if keys:
+                terminal.set_keys(True)
             terminal.hide()
         yield
     finally:
         with _hidden_lock:
             terminal.depth -= 1
+            if keys and terminal.depth:
+                terminal.set_keys(False)
+                if not _in_background(stream.fileno()):
+                    terminal.hide()
             if terminal.depth == 0:
                 # Forget it first: a late SIGCONT must not hide input again.
                 del _hidden_terminals[device]
@@ -149,6 +169,8 @@ def hide_input_again():
     stopped. Called in the background it stops the process again, until the
     owner brings it to the foreground. Does nothing outside the blocks.
     """
+    global resume_count
+    resume_count += 1
     with _hidden_lock:
         for terminal in list(_hidden_terminals.values()):
             try:

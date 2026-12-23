@@ -26,7 +26,8 @@ _REFERENCE = "porkbun/api-key/password"
 _FAKE_SECRET = "FAKE-porkbun-key-123456"
 _OTHER_FAKE_VALUES = (b"FAKE-porkbun-secret-654321", b"FAKE-router-user")
 _PROBE_PIN = "ProbePin-1234"
-_DECISION_LINE = re.compile(r"(?m)^\s*\?*\s*Decision\b[^\n]*:")
+_DECISION_LINE = re.compile(r"(?m)^[ \t]*>[ \t]*[nyhv]?[ \t]*$")
+_HEADER_LINE = re.compile(r"(?m)^[ \t]*#\d+[ \t]+\d\d:\d\d[ \t]*$")
 _PIN_PROMPT_LINE = re.compile(r"(?im)^[^\r\n]*\bPIN\b[^\r\n]*:\s*$")
 _PROBE_IDS = ("1", "2", "3", "4a", "4b", "4c", "5", "6", "6b", "7a", "7b", "8a", "8b", "9", "10")
 _GROUPS = {
@@ -327,7 +328,10 @@ class IsolatedBroker:
         decision = _DECISION_LINE.search(captured, position)
         if decision is None:
             return ""
-        return captured[position : decision.end()]
+        # Variables stand above the reason, so take the question from its header.
+        headers = list(_HEADER_LINE.finditer(captured, 0, position))
+        start = headers[-1].start() if headers else position
+        return captured[start : decision.end()]
 
     @staticmethod
     def _outcome_after_reason(captured, reason):
@@ -356,7 +360,7 @@ class IsolatedBroker:
         decision_visible = _DECISION_LINE.search(screen) is not None
         choices_visible = all(
             re.search(rf"\b{word}\b", flattened, re.IGNORECASE)
-            for word in ("deny", "allow")
+            for word in ("deny", "once")
         )
         complete_question_visible = all(
             marker in flattened for marker in (reason, start_marker, end_marker)

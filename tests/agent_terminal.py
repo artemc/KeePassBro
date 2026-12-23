@@ -13,14 +13,14 @@ import time
 import unittest
 
 from keepassbro import client
-from keepassbro.prompt import IDLE_TEXT
+from keepassbro.prompt import DECISION_TEXT, IDLE_TEXT
 from tests.make_fake_db import make
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PIN = "Fake-PIN-7391"
 PASSWORD = "fake-master-password"
-ANSWERS = "[n / y<PIN>"
+ANSWERS = "\n" + DECISION_TEXT
 
 
 class Terminal:

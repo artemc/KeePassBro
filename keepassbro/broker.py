@@ -712,11 +712,11 @@ class Broker:
             or os.access(os.path.dirname(executable), os.W_OK)
         ):
             prompt_request["warning"] = (
-                "The file or its directory is writable by the agent - "
+                "program is writable by the agent, "
                 + (
-                    "it can be replaced until the command starts."
+                    "it can change before start"
                     if root
-                    else "an h grant does not protect against replacement."
+                    else "h does not protect"
                 )
             )
 

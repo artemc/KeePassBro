@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import os
+import pwd
 import select
 import shlex
 import shutil
@@ -12,6 +13,7 @@ import termios
 import time
 import unicodedata
 
+from keepassbro import term
 from keepassbro.term import CYAN as _CYAN, DIM as _DIM
 from keepassbro.term import GREEN as _GREEN, HEADER as _HEADER, RED as _RED
 from keepassbro.term import SOFT_YELLOW as _SOFT_YELLOW
@@ -38,20 +40,28 @@ _MAX_PENDING_DISPLAY_EVENTS = 50
 _MAX_WIDTH = 72
 _LABEL_WIDTH = 11
 
-IDLE_TITLE = "keepassbro"
+IDLE_TITLE = "KeePassBro"
 # Plain ASCII, so that every font can show it.
-QUESTION_TITLES = ("[?] keepassbro: approve?", "[ ] keepassbro: approve?")
+QUESTION_TITLES = ("[?] KeePassBro", "[ ] KeePassBro")
 _BLINK_SECONDS = 1
 IDLE_TEXT = "Waiting for requests. Type ? for commands, Ctrl+C to stop."
-_ANSWERS = "[n / y<PIN> / h<PIN>]: "
-_ANSWERS_WITHOUT_HOUR = "[n / y<PIN>]: "
+_PIN_PROMPTS = {
+    "once": "PIN to allow once (n: deny): ",
+    "hour": "PIN to allow 1 HOUR (n: deny): ",
+}
+# After a wrong key, typing is ignored until Enter or a pause this long, so
+# that the rest of a word or an escape sequence is not taken for a choice.
+_WRONG_KEY_SECONDS = 0.5
+# More hints could be used to push the question off the screen.
+_MAX_HINTS = 5
+_OWNER_HOME = pwd.getpwuid(os.getuid()).pw_dir
 MAX_SCRIPT_ROWS = 400
 MAX_VIEW_EXTENSIONS = 3
-DECISION_TEXT = f"Decision {_ANSWERS}"
+DECISION_TEXT = "  > "
 
-_CHOICES = (("n", "deny"), ("y", "allow once"))
-_HOUR_CHOICE = ("h", "allow for 1 hour")
-_VIEW_CHOICE = ("v", "view script")
+_CHOICES = (("n", "deny"), ("y", "once"))
+_HOUR_CHOICE = ("h", "1 hour")
+_VIEW_CHOICE = ("v", "details")
 
 _OUTCOMES = {
     "deny": ("\u2717 denied", _RED),
@@ -60,8 +70,6 @@ _OUTCOMES = {
     "timeout": ("\u2717 timed out - denied", _RED),
     "bad_pin": ("\u2717 wrong PIN - denied", _RED),
 }
-
-_DECISIONS = {"y": "once", "h": "hour"}
 
 
 def _age_text(seconds):
@@ -126,14 +134,17 @@ class Prompter:
     takes the hour choice away because of the command, ``once_only``
     (names of secrets) because the owner tagged their entries in KeePass.
 
-    An approval is one hidden line: ``n`` denies, ``y<PIN>`` allows once and
-    ``h<PIN>`` allows for an hour. Without ``pin`` nothing can be approved.
-    Any other line is a wrong attempt; after ``MAX_PIN_ATTEMPTS`` in one
+    The owner presses one key, which is shown: ``n`` denies at once, ``y``
+    (once) and ``h`` (an hour) ask for the PIN on a hidden line that names the
+    choice. Another process can type into the terminal, so a choice may only be
+    lowered: ``y`` or ``n`` on the PIN line replaces ``h``, but ``h`` is refused
+    after ``y``. Without ``pin`` nothing can be approved. A wrong PIN is a
+    wrong attempt; after ``MAX_PIN_ATTEMPTS`` in one
     request it is denied as ``bad_pin``. ``LOCK_AFTER_BAD_PIN_REQUESTS`` such
     requests in a row lock approvals until ``unlock``. Wrong attempts are
     summed across requests and only a correct PIN resets the sum, so stopping
     short of the limit with ``n`` or a timeout does not give free guesses.
-    The typed line is never written to the output, a log or an exception.
+    The typed PIN is never written to the output, a log or an exception.
     """
 
     def __init__(self, input, output, timeout=120, pin=None):
@@ -182,18 +193,17 @@ class Prompter:
             self._locked = self._wrong_attempts >= limit
             return self._locked or attempts >= MAX_PIN_ATTEMPTS
 
-    def _decision(self, answer, hour_allowed=True):
-        """Map one answer line to a decision, or None for a wrong attempt."""
-        answer = answer.strip()
-        if answer == "n":
-            return "deny"
-        decision = _DECISIONS.get(answer[:1])
-        if decision is None or self.pin is None:
-            return None
-        if decision == "hour" and not hour_allowed:
-            # The PIN is not checked, so the reply says nothing about it.
-            return None
-        return decision if self.pin.matches(answer[1:]) else None
+    @staticmethod
+    def _choice(text):
+        """Return the choice key in ``text``, or None.
+
+        The same key in another layout is not accepted: the PIN would then be
+        typed wrong too, and out of sight. A capital letter is, because it is
+        shown as typed and so gives Caps Lock away.
+        """
+        key = text.strip()
+        key = key.lower() if key.isascii() else key
+        return key if key in ("n", "y", "h", "v") else None
 
     def ask(self, request):
         """Return ``deny``, ``once``, ``hour``, ``timeout``, ``bad_pin`` or ``locked``.
@@ -213,7 +223,7 @@ class Prompter:
                 approved = self._approved_scripts.get(script.path, script.digest)
                 prompt_request["script_changed"] = approved != script.digest
             outcome = None
-            with hidden_input(self.input):
+            with hidden_input(self.input, keys=True):
                 try:
                     rendered = self._render(prompt_request)
                     question, decision_line = rendered.rsplit("\n", 1)
@@ -236,52 +246,89 @@ class Prompter:
                     attempts = 0
                     extensions = 0
 
+                    choice = None
+                    once_chosen = False
+                    hints = 0
+
                     while True:
-                        answer = self._read_answer(deadline, blink=True)
-                        if answer is _TIMEOUT:
+                        if choice is None:
+                            key = self._read_choice(deadline)
+                        else:
+                            key = self._read_answer(deadline, blink=True)
+                        if key is _TIMEOUT:
                             outcome = "timeout"
                             return "timeout"
-                        if answer is None:
+                        if key is None:
                             return "deny"
-                        if script is not None and answer.strip() == "v":
+                        if choice is not None and not key.strip():
+                            continue  # Enter pressed after the choice key.
+                        candidate = key
+                        key = self._choice(key)
+                        if key == "n":
+                            self._write_answer(candidate.strip())
+                            outcome = "deny"
+                            return "deny"
+                        if key == "v":
                             # Anyone who can type here can ask for this, so
                             # it needs no PIN and extends the time only a few
                             # times.
                             with self._display_lock:
-                                self.output.write(self._render_script(script))
+                                self.output.write("v\n" + self._render_details(prompt_request))
                                 self.output.write(rendered)
                                 self.output.flush()
                             self._flush_pending_input()
+                            choice = None
                             if extensions < MAX_VIEW_EXTENSIONS:
                                 extensions += 1
                                 deadline = time.monotonic() + self.timeout
                             continue
-                        decision = self._decision(answer, hour_allowed)
-                        if decision is not None:
-                            if decision != "deny":
-                                self.unlock()
-                                if script is not None:
-                                    self._approved_scripts[script.path] = script.digest
-                            outcome = decision
-                            return decision
-                        attempts += 1
-                        if self._wrong_attempt(attempts):
-                            outcome = "bad_pin"
-                            return "bad_pin"
-                        left = MAX_PIN_ATTEMPTS - attempts
-                        answers = _ANSWERS if hour_allowed else _ANSWERS_WITHOUT_HOUR
-                        problem = "Wrong answer"
-                        if not hour_allowed and answer.strip()[:1] == "h":
-                            problem = "h is not available here"
-                        with self._display_lock:
-                            line = status_line(
-                                "?",
-                                f"{problem} ({left} attempts left) {answers}",
-                                _YELLOW,
-                                self._color,
-                            )
-                            self.output.write(f"\n  #{request_number} {line}")
-                            self.output.flush()
+                        problem = None
+                        wrong_pin = False
+                        if key == "y" and choice != "once":
+                            choice = "once"
+                            once_chosen = True
+                        elif key == "y":
+                            problem = "Already chosen."
+                        elif key == "h" and not hour_allowed:
+                            problem = "h is not available here."
+                        elif key == "h" and once_chosen:
+                            problem = "h is not available after y."
+                        elif key == "h" and choice != "hour":
+                            choice = "hour"
+                        elif key == "h":
+                            problem = "Already chosen."
+                        elif choice is None and not candidate.isascii():
+                            problem = "Wrong key: check the keyboard layout."
+                        elif choice is None:
+                            problem = "Press one of the keys."
+                        elif not candidate.isascii():
+                            # Never a PIN, so it tells nothing about it.
+                            problem = "Check the keyboard layout."
+                        elif self.pin is not None and self.pin.matches(candidate):
+                            self.unlock()
+                            if script is not None:
+                                self._approved_scripts[script.path] = script.digest
+                            outcome = choice
+                            return choice
+                        else:
+                            attempts += 1
+                            if self._wrong_attempt(attempts):
+                                outcome = "bad_pin"
+                                return "bad_pin"
+                            wrong_pin = True
+                            left = MAX_PIN_ATTEMPTS - attempts
+                            problem = f"Wrong PIN ({left} attempts left)."
+                        if problem is None:
+                            self._write_answer(candidate.strip())
+                        elif not wrong_pin:
+                            hints += 1
+                            if hints > _MAX_HINTS:
+                                continue
+                        line = "\n"
+                        if problem:
+                            line += f"  {self._paint(problem, _YELLOW)}\n"
+                        line += DECISION_TEXT if choice is None else f"  {_PIN_PROMPTS[choice]}"
+                        self._write_answer(line)
                 finally:
                     with self._display_lock:
                         if outcome is not None:
@@ -292,6 +339,11 @@ class Prompter:
                         self._last_question_ended_at = time.monotonic()
                         self._interaction_active = False
                         self._flush_pending_display()
+
+    def _write_answer(self, text):
+        with self._display_lock:
+            self.output.write(text)
+            self.output.flush()
 
     def _pause_after_previous_question(self, request_number):
         """Let an answer meant for the previous question run out unread.
@@ -725,44 +777,34 @@ class Prompter:
     def _hour_offered(request):
         return request.get("hour_allowed", True) and not request.get("once_only")
 
-    def _script_lines(self, request):
-        """Describe the script file, or say why there is no hour choice."""
+    @staticmethod
+    def _script_flags(request):
+        """Return what is unusual about the script, or why there is no hour."""
         script = request.get("script")
         # For root there is no hour choice at all, so it is not mentioned.
-        root = request.get("root", False)
+        no_hour = "" if request.get("root") else " - 1 hour is not offered"
         known = request.get("code_known", request.get("hour_allowed", True))
-        no_hour = "" if root else " - 1 hour is not offered"
-        if script is None:
-            if known:
-                return []
-            return [
-                self._field(
-                    "Script",
-                    f"not identified or too large{no_hour}",
-                    _YELLOW,
-                )
-            ]
-        if script.path == request["exe"]:
-            lines = [self._field("Script", "the executable")]
-        else:
-            lines = [self._context_field("Script", script.path)]
-        lines.append(
-            self._field(
-                "",
-                f"{len(script.content)} bytes, sha256 {script.digest[:12]}, "
-                f"modified {_age_text(script.age())} ago",
-                _DIM,
-            )
-        )
         flags = []
-        if request.get("script_changed"):
+        if script is not None and request.get("script_changed"):
             flags.append("CHANGED since last approval")
-        if script.writable:
-            flags.append("writable by agent")
         if not known:
-            flags.append(f"may run other code{no_hour}")
-        if flags:
-            lines.append(self._field("", ", ".join(flags), _YELLOW))
+            what = "not identified or too large" if script is None else "may run other code"
+            flags.append(what + no_hour)
+        return flags
+
+    def _script_lines(self, request):
+        script = request["script"]
+        if script.path == request["exe"]:
+            path = self._field("Script", "the executable", _DIM)
+        else:
+            path = self._context_field("Script", script.path, _DIM)
+        about = (
+            f"{len(script.content)} bytes, sha256 {script.digest[:12]}, "
+            f"modified {_age_text(script.age())} ago"
+        )
+        lines = [path, self._field("", about, _DIM)]
+        if script.writable:
+            lines.append(self._field("", "writable by agent", _DIM))
         return lines
 
     def _render_script(self, script):
@@ -811,22 +853,22 @@ class Prompter:
         row = []
         row_width = 0
         for key, text in choices:
-            option = f"{key}: {text}"
+            option = f"{key} {text}"
             option_width = self._display_width(option)
-            if row and row_width + 3 + option_width > available:
+            if row and row_width + 4 + option_width > available:
                 rows.append(row)
                 row = []
                 row_width = 0
             if row:
-                row_width += 3
+                row_width += 4
             row.append((key, text))
             row_width += option_width
         if row:
             rows.append(row)
         return [
             "  "
-            + "   ".join(
-                f"{self._paint(key, _CYAN)}: {text}" for key, text in options
+            + "    ".join(
+                f"{self._paint(key, _CYAN)} {text}" for key, text in options
             )
             for options in rows
         ]
@@ -842,149 +884,203 @@ class Prompter:
             if not readable or not os.read(fd, 4096):
                 return
 
-    def _read_answer(self, deadline, max_bytes=_MAX_ANSWER_BYTES, blink=False):
+    def _read_byte(self, deadline, blink=None):
+        """Return one byte, ``b""`` at the end of input, or ``_TIMEOUT``.
+
+        ``blink`` is a ``[next time, count]`` list kept by the caller while
+        the window title should blink.
+        """
         fd = self.input.fileno()
-        answer = bytearray()
-        too_long = False
-        next_blink = time.monotonic()
-        blinks = 0
         while True:
             now = time.monotonic()
             remaining = deadline - now
             if remaining <= 0:
                 return _TIMEOUT
-            if blink:
-                if now >= next_blink:
+            if blink is not None:
+                if now >= blink[0]:
                     with self._display_lock:
-                        set_title(self.output, QUESTION_TITLES[blinks % 2])
-                    blinks += 1
-                    next_blink = now + _BLINK_SECONDS
-                remaining = min(remaining, next_blink - now)
+                        set_title(self.output, QUESTION_TITLES[blink[1] % 2])
+                    blink[0] = now + _BLINK_SECONDS
+                    blink[1] += 1
+                remaining = min(remaining, blink[0] - now)
             readable, _, _ = select.select([fd], [], [], remaining)
-            if not readable:
-                continue
+            if readable:
+                return os.read(fd, 1)
 
-            byte = os.read(fd, 1)
+    def _read_choice(self, deadline):
+        """Read one key and return its text, or None at the end of input."""
+        blink = [time.monotonic(), 0]
+        while True:
+            byte = self._read_byte(deadline, blink)
+            if byte is _TIMEOUT:
+                return _TIMEOUT
             if not byte:
                 return None
-            if byte == b"\n":
+            if byte in b"\r\n":
+                continue
+            char = byte
+            # The other bytes of one UTF-8 character arrive together.
+            length = 1 + (byte >= b"\xc0") + (byte >= b"\xe0") + (byte >= b"\xf0")
+            while len(char) < length:
+                byte = self._read_byte(min(deadline, time.monotonic() + 0.1))
+                if byte is _TIMEOUT or not byte:
+                    break
+                char += byte
+            text = char.decode("utf-8", errors="replace")
+            if self._choice(text) is not None:
+                return text
+            while True:
+                byte = self._read_byte(
+                    min(deadline, time.monotonic() + _WRONG_KEY_SECONDS)
+                )
+                if byte is _TIMEOUT or not byte or byte in b"\r\n":
+                    return text
+
+    def _read_answer(self, deadline, max_bytes=_MAX_ANSWER_BYTES, blink=False):
+        """Read one line; Backspace and Ctrl+U work without the terminal."""
+        answer = bytearray()
+        too_long = False
+        blink = [time.monotonic(), 0] if blink else None
+        resumed = term.resume_count
+        while True:
+            byte = self._read_byte(deadline, blink)
+            if resumed != term.resume_count:
+                # Stopped with Ctrl+Z halfway: the owner starts the line again.
+                resumed = term.resume_count
+                answer.clear()
+                too_long = False
+            if byte is _TIMEOUT:
+                return _TIMEOUT
+            if not byte:
+                return None
+            if byte in b"\r\n":
                 if too_long:
-                    return ""
+                    return "\0"  # Neither a PIN nor a command.
                 return answer.decode("utf-8", errors="replace")
-            if not too_long:
+            if byte in b"\x7f\x08":
+                while answer and answer[-1] & 0xC0 == 0x80:
+                    answer.pop()
+                if answer:
+                    answer.pop()
+            elif byte == b"\x15":
+                answer.clear()
+                too_long = False
+            elif not too_long:
                 answer.extend(byte)
                 if len(answer) > max_bytes:
                     answer.clear()
                     too_long = True
 
     def _render(self, request):
-        parent_cmdline = request["parent_cmdline"]
-        if not isinstance(parent_cmdline, str):
-            parent_cmdline = shlex.join(parent_cmdline)
+        """Return the question: only what the decision needs, most important first.
 
-        width = self._width()
-        title = f" Secret request #{request.get('request_number', self._count)}"
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " "
-        gap = max(width - len(title) - len(stamp), 1)
-        rule = self._paint("\u2501" * width, _HEADER)
-        thin_rule = self._paint("\u2500" * width, _DIM)
+        Where the request comes from is shown by ``v``; anything unusual or
+        dangerous stays here.
+        """
+        title = f"  #{request.get('request_number', self._count)}"
+        stamp = datetime.now().strftime("%H:%M")
+        gap = max(self._width() - len(title) - len(stamp), 1)
         header = [
             "",
-            rule,
             self._paint(title, _HEADER) + " " * gap + self._paint(stamp, _DIM),
-            rule,
         ]
-        main = self._main_lines(request)
-        details = self._detail_lines(request, parent_cmdline)
-
-        hour_allowed = self._hour_offered(request)
-        decision_text = DECISION_TEXT
         choices = _CHOICES
-        if hour_allowed:
+        if self._hour_offered(request):
             choices += (_HOUR_CHOICE,)
-        else:
-            decision_text = f"Decision {_ANSWERS_WITHOUT_HOUR}"
-        if request.get("script") is not None:
-            choices += (_VIEW_CHOICE,)
-        answer = [
-            *self._choice_lines(choices),
-            "  " + status_line("?", decision_text, _YELLOW, self._color),
-        ]
+        choices += (_VIEW_CHOICE,)
+        answer = ["", *self._choice_lines(choices), DECISION_TEXT]
 
-        blocks = [main, details]
-        rows = "\n".join(header + main + details + answer).count("\n") + 3
+        blocks = [
+            self._main_lines(request),
+            [
+                *self._env_lines(self._unusual_env(request), _YELLOW),
+                self._context_field("Reason", request["why"], _CYAN, rows=4),
+            ],
+        ]
+        rows = "\n".join([*header, *blocks[0], *blocks[1], *answer]).count("\n") + 3
         if rows > shutil.get_terminal_size().lines:
             # The top scrolls away; an agent must not be able to push the
             # secrets and the command there with long text elsewhere.
             blocks.reverse()
-        lines = header
-        for block in blocks:
-            lines += [*block, thin_rule]
-        return "\n".join(lines + answer)
+        return "\n".join([*header, *blocks[0], *blocks[1], *answer])
 
     def _main_lines(self, request):
-        """What the owner decides on: secrets, command, its script, reason."""
+        """Secrets, command and what is unusual about them."""
         lines = []
         if request.get("root"):
             lines.append(self._field("User", "RUNS AS ROOT", _RED))
-        label = "Secrets"
-        for name, reference in request["env"].items():
-            lines.append(
-                self._field(
-                    label,
-                    f"{self._safe_text(name)} = {self._safe_text(reference)}",
-                    _SOFT_YELLOW,
-                )
-            )
+        label = "Secrets" if len(request["env"]) > 1 else "Secret"
+        for reference in request["env"].values():
+            lines.append(self._field(label, self._safe_text(reference), _SOFT_YELLOW))
             label = ""
-        if request.get("once_only") and not request.get("root"):
-            lines.append(
-                self._field(
-                    "",
-                    "tagged keepassbro-once, 1 hour is not offered: "
-                    + self._safe_text(", ".join(request["once_only"])),
-                    _YELLOW,
-                )
-            )
         command = self._safe_command_text(shlex.join(request["argv"]))
         field = self._command_field(command)
         lines.append(field)
-        if "\n" in field:
+        if "\n" in command or field.count("\n") > 2:
             size = f"{len(command)} chars"
             if "\n" in command:
                 size += f", {command.count(chr(10)) + 1} lines"
             lines.append(self._field("", size, _DIM))
-        lines.extend(self._script_lines(request))
-        lines.append(self._context_field("Reason", request["why"], _CYAN, rows=4))
+        flags = self._script_flags(request)
+        if flags:
+            lines.append(self._field("Script", ", ".join(flags), _YELLOW))
+        if request.get("warning"):
+            lines.append(
+                self._field("Warning", self._safe_text(request["warning"]), _YELLOW)
+            )
         return lines
 
-    def _detail_lines(self, request, parent_cmdline):
-        """Where the request comes from, dimmed; only warnings stand out."""
+    @staticmethod
+    def _unusual_env(request):
+        """Return the variables the owner must see without asking.
+
+        Programs read settings from HOME, so only the owner's own HOME, and
+        not for root, is left to the details.
+        """
+        env = dict(request.get("pass_env", {}))
+        if not request.get("root") and env.get("HOME") == _OWNER_HOME:
+            del env["HOME"]
+        return env
+
+    def _env_lines(self, env, code):
+        lines = []
+        label = "Env"
+        for name, value in env.items():
+            text = f"{self._safe_text(name)}={self._safe_text(value)}"
+            lines.append(self._field(label, text, code))
+            label = ""
+        return lines
+
+    def _render_details(self, request):
+        """Return everything the question leaves out, for ``v``."""
+        parent_cmdline = request["parent_cmdline"]
+        if not isinstance(parent_cmdline, str):
+            parent_cmdline = shlex.join(parent_cmdline)
         lines = [
+            "",
             self._context_field("Parent", parent_cmdline, _DIM),
             self._context_field("Directory", request["cwd"], _DIM),
             self._context_field("Executable", request["exe"], _DIM),
             self._field("Client PID", self._safe_text(request["pid"]), _DIM),
         ]
-        label = "Env"
-        for name, value in request.get("pass_env", {}).items():
+        label = "Secrets"
+        for name, reference in request["env"].items():
+            text = f"{self._safe_text(name)} = {self._safe_text(reference)}"
+            lines.append(self._field(label, text, _DIM))
+            label = ""
+        if request.get("once_only"):
+            names = self._safe_text(", ".join(request["once_only"]))
             lines.append(
                 self._field(
-                    label,
-                    f"{self._safe_text(name)}={self._safe_text(value)}",
-                    _DIM,
+                    "", f"tagged keepassbro-once, 1 hour is not offered: {names}", _DIM
                 )
             )
-            label = ""
-        if request.get("warning"):
-            warning = f"\u26a0 Warning: {self._safe_text(request['warning'])}"
-            first = self._take_columns(warning, self._width() - 2)
-            remaining = warning[len(first) :]
-            lines.append("  " + self._paint(first, _YELLOW))
-            if remaining:
-                for chunk in self._wrap_columns(remaining, self._value_width()):
-                    lines.append(" " * (2 + _LABEL_WIDTH + 1) + self._paint(chunk, _YELLOW))
-        return lines
+        lines += self._env_lines(request.get("pass_env", {}), _DIM)
+        script = request.get("script")
+        if script is None:
+            return "\n".join(lines) + "\n"
+        lines += self._script_lines(request)
+        return "\n".join(lines) + "\n" + self._render_script(script)
 
     @staticmethod
     def _safe_text(value):

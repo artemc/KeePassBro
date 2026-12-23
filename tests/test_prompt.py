@@ -1,5 +1,6 @@
 import io
 import os
+import pwd
 import select
 import shlex
 import termios
@@ -38,7 +39,7 @@ class _PromptOutput(io.StringIO):
         if self._PROMPT_MARKER in value:
             self.answer_prompt_count += value.count(self._PROMPT_MARKER)
             self.events.append("question_written")
-        self.answer_prompt_count += value.count("Wrong answer (")
+        self.answer_prompt_count += value.count("Wrong PIN (")
         return result
 
     def flush(self):
@@ -138,7 +139,7 @@ class PrompterTests(unittest.TestCase):
             self.assertEqual(
                 Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request), "once"
             )
-        self.assertIn("Wrong answer (2 attempts left)", self.output.getvalue())
+        self.assertIn("Press one of the keys.\n  > ", self.output.getvalue())
 
     def test_timeout_denies_with_message(self):
         started = time.monotonic()
@@ -202,13 +203,13 @@ class PrompterTests(unittest.TestCase):
         )
 
     def test_overlong_answer_is_discarded_and_reprompted(self):
-        self.output.responses = ["é" * 33 + "\n" + _ONCE]
+        self.output.responses = ["y" + "e" * 65 + "\n", _PIN_TEXT + "\n"]
 
         with self._answer_when_reading():
             result = Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         self.assertEqual(result, "once")
-        self.assertIn("Wrong answer (2 attempts left)", self.output.getvalue())
+        self.assertIn("Wrong PIN (2 attempts left)", self.output.getvalue())
 
     def test_prompt_displays_request_context_and_shell_quoted_argv(self):
         self.output.responses = ["n\n"]
@@ -217,24 +218,45 @@ class PrompterTests(unittest.TestCase):
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         prompt = self.output.getvalue()
-        self.assertRegex(prompt, r"Secret request #1 +\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
-        self.assertIn("Client PID  4321", prompt)
-        self.assertIn("Parent      python3 'agent script.py'", prompt)
-        self.assertIn("Directory   /tmp/work", prompt)
-        self.assertIn("Executable  /usr/bin/renew", prompt)
-        self.assertIn("Reason      renew the domain", prompt)
-        self.assertIn("PORKBUN_KEY = porkbun/api-key/password", prompt)
+        self.assertRegex(prompt, r"\n  #1 +\d{2}:\d{2}\n")
+        labels = [line.split()[0] for line in prompt.splitlines() if line.startswith("  ")]
+        self.assertEqual(labels[:6], ["#1", "Secret", "Command", "Reason", "n", ">"])
+        self.assertIn("Secret      porkbun/api-key/password", prompt)
         self.assertIn("Command     './renew domain.sh' --check", prompt)
-        thin_rule = "\n" + "\u2500" * 72 + "\n"
-        main, details, answer = prompt.split(thin_rule)[:3]
-        labels = [
-            [line.split()[0] for line in block.splitlines() if line.startswith("  ")]
-            for block in (main, details)
-        ]
-        self.assertEqual(labels[0], ["Secrets", "Command", "Reason"])
-        self.assertEqual(labels[1], ["Parent", "Directory", "Executable", "Client"])
-        self.assertTrue(answer.startswith("  n: deny"))
+        self.assertIn("Reason      renew the domain", prompt)
         self.assertNotIn(" chars", prompt)
+        wrapped = dict(self.request, argv=["tool", "x" * 100])
+        prompter = Prompter(self.input, self.output, pin=_PIN)
+        self.assertNotIn(" chars", prompter._render(wrapped))
+
+    def test_v_shows_where_the_request_comes_from(self):
+        self.output.responses = ["v", "n\n"]
+        with self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
+        question, details = self.output.getvalue().split("  > v\n")
+        for text in (
+            "Client PID  4321",
+            "Parent      python3 'agent script.py'",
+            "Directory   /tmp/work",
+            "Executable  /usr/bin/renew",
+            "PORKBUN_KEY = porkbun/api-key/password",
+        ):
+            self.assertNotIn(text, question)
+            self.assertIn(text, details)
+        self.assertIn("  Reason      renew the domain", details)
+
+    def test_only_the_owners_own_home_is_left_to_the_details(self):
+        home = pwd.getpwuid(os.getuid()).pw_dir
+        prompter = Prompter(self.input, self.output, pin=_PIN)
+        for value, root, shown in (
+            (home, False, False),
+            (home, True, True),
+            ("/tmp/other", False, True),
+        ):
+            with self.subTest(value=value, root=root):
+                request = dict(self.request, pass_env={"HOME": value}, root=root)
+                self.assertEqual("HOME=" in prompter._render(request), shown)
+                self.assertIn("HOME=", prompter._render_details(request))
 
     def test_long_details_cannot_push_the_secrets_and_the_command_away(self):
         request = dict(
@@ -250,7 +272,7 @@ class PrompterTests(unittest.TestCase):
         ):
             rows = prompter._render(request).splitlines()
         visible = "\n".join(rows[-23:])
-        for text in ("RUNS AS ROOT", "PORKBUN_KEY = ", "'./renew domain.sh' --check"):
+        for text in ("RUNS AS ROOT", "porkbun/api-key/password", "'./renew domain.sh' --check"):
             self.assertIn(text, visible)
         self.assertEqual(sum("rrrr" in row for row in rows), 4)
 
@@ -267,7 +289,7 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(request)
 
         prompt = self.output.getvalue()
-        self.assertIn("\x1b[2mHOME=/home/client\x1b[0m", prompt)
+        self.assertIn("\x1b[33mHOME=/home/client\x1b[0m", prompt)
         self.assertIn(r"API_REGION=east\x1b[31m", prompt)
         self.assertNotIn("east" + "\x1b[31m", prompt)
 
@@ -306,21 +328,20 @@ class PrompterTests(unittest.TestCase):
         self.output.responses = ["n\n"]
         request = dict(
             self.request,
-            warning="The file or its directory is writable by the agent - "
-            "an h grant does not protect against replacement.",
+            warning="program is writable by the agent, h does not protect",
         )
 
         with self._answer_when_reading():
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
 
         self.assertIn(
-            "\u26a0 Warning: The file or its directory is writable by the agent",
+            "Warning     program is writable by the agent, h does not protect\n",
             self.output.getvalue(),
         )
 
         self.assertLess(
-            self.output.getvalue().index("Warning:"),
-            self.output.getvalue().index("n: deny"),
+            self.output.getvalue().index("Warning "),
+            self.output.getvalue().index("n deny"),
         )
 
     def test_terminal_control_characters_are_escaped(self):
@@ -378,7 +399,7 @@ class PrompterTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("  Executable fake") for line in lines))
 
     def test_context_fields_keep_their_ends_and_use_at_most_two_rows(self):
-        self.output.responses = ["n\n"]
+        self.output.responses = ["v", "n\n"]
         request = dict(
             self.request,
             exe="/begin-executable/" + "x" * 150 + "/finish-executable",
@@ -414,8 +435,7 @@ class PrompterTests(unittest.TestCase):
             env={f"SECRET_{index}": "reference/" + "r" * 100 for index in range(8)},
             pass_env={f"REGION_{index}": "v" * 56 for index in range(8)},
             argv=["tool", "x" * 295],
-            warning="The file or its directory is writable by the agent - "
-            "an h grant does not protect against replacement.",
+            warning="program is writable by the agent, h does not protect",
         )
         command = shlex.join(request["argv"])
         self.assertEqual(len(command), 300)
@@ -430,7 +450,7 @@ class PrompterTests(unittest.TestCase):
         visible = "\n".join(rows[-24:])
         self.assertIn("Command", visible)
         self.assertIn("300 chars", visible)
-        self.assertIn("n: deny   y: allow once   h: allow for 1 hour", visible)
+        self.assertIn("n deny    y once    h 1 hour    v details", visible)
         self.assertLessEqual(max(_columns(row) for row in rows), 60)
 
     def test_urgent_status_survives_a_full_queue(self):
@@ -447,12 +467,12 @@ class PrompterTests(unittest.TestCase):
     def test_tagged_entry_takes_the_hour_away_and_says_why(self):
         for tagged in (False, True):
             with self.subTest(tagged=tagged):
-                output = Prompter(self.input, self.output, pin=_PIN)._render(
-                    dict(self.request, once_only=["TOKEN"] if tagged else [])
-                )
-                self.assertEqual("tagged keepassbro-once, 1 hour is not offered: TOKEN" in " ".join(output.split()), tagged)
-                self.assertEqual("h: allow for 1 hour" in output, not tagged)
-                self.assertEqual("h<PIN>" in output, not tagged)
+                prompter = Prompter(self.input, self.output, pin=_PIN)
+                request = dict(self.request, once_only=["TOKEN"] if tagged else [])
+                output = prompter._render(request)
+                details = prompter._render_details(request)
+                self.assertEqual("tagged keepassbro-once, 1 hour is not offered: TOKEN" in " ".join(details.split()), tagged)
+                self.assertEqual("h 1 hour" in output, not tagged)
                 self.assertNotIn("not identified", output)
 
     def test_wide_text_wraps_every_field_under_its_label_column(self):
@@ -470,12 +490,12 @@ class PrompterTests(unittest.TestCase):
         ):
             rendered = prompter._render(request)
         rows = _screen_rows(rendered, 60)
-        start = next(i for i, row in enumerate(rows) if row.startswith("  Secrets"))
+        start = next(i for i, row in enumerate(rows) if row.startswith("  Secret"))
         end = next(i for i, row in enumerate(rows) if DECISION_TEXT in row)
         fields = rows[start : end + 1]
         indent = " " * 14
         self.assertTrue(
-            all(row.startswith("  ") or set(row) == {"\u2500"} for row in fields),
+            all(row.startswith("  ") or not row for row in fields),
             fields,
         )
         for marker in (
@@ -495,10 +515,9 @@ class PrompterTests(unittest.TestCase):
             rendered = prompter._render(self.request)
             self.assertEqual(prompter._width(), 40)
 
-        choices = [line.strip() for line in rendered.splitlines() if ": " in line]
-        self.assertIn("n: deny   y: allow once", choices)
-        self.assertIn("h: allow for 1 hour", choices)
-        self.assertFalse(any(line.endswith("allow for") for line in choices))
+        choices = [line.strip() for line in rendered.splitlines()]
+        self.assertIn("n deny    y once    h 1 hour", choices)
+        self.assertIn("v details", choices)
         self.assertLessEqual(max(_columns(line) for line in rendered.splitlines()), 40)
 
     def test_lone_surrogate_is_escaped_for_terminal(self):
@@ -532,7 +551,7 @@ class PrompterTests(unittest.TestCase):
         self.assertIn(r"\ufe0f", rendered)
         self.assertEqual(Prompter._char_width("\u263a"), 2)
         rows = rendered.splitlines()
-        for label in ("Reason", "Secrets", "Env", "Command"):
+        for label in ("Reason", "Secret", "Env", "Command"):
             with self.subTest(label=label):
                 start = next(
                     index
@@ -573,9 +592,9 @@ class PrompterTests(unittest.TestCase):
         self.assertCountEqual(results, ["once", "hour"])
         prompt = self.output.getvalue()
         self.assertEqual(prompt.count(DECISION_TEXT), 2)
-        self.assertEqual(prompt.count("Client PID"), 2)
+        self.assertEqual(prompt.count("  Reason"), 2)
         first_decision = prompt.index(DECISION_TEXT)
-        second_header = prompt.index("Secret request #2", first_decision + 1)
+        second_header = prompt.index("\n  #2  ", first_decision + 1)
         self.assertGreater(second_header, first_decision)
 
     def test_first_request_lines_do_not_enter_second_open_question(self):
@@ -599,7 +618,7 @@ class PrompterTests(unittest.TestCase):
 
         self.assertFalse(second.is_alive())
         output = self.output.getvalue()
-        second_header = output.index("Secret request #2")
+        second_header = output.index("\n  #2  ")
         second_decision = output.index(DECISION_TEXT, second_header)
         second_outcome = output.index("#2 \u2713 allowed once")
         first_status = output.index("#1 \u2022 first command finished")
@@ -633,7 +652,7 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(self.request)
 
         prompt = self.output.getvalue()
-        self.assertLess(prompt.index("Secret request #1"), prompt.index("Secret request #2"))
+        self.assertLess(prompt.index("\n  #1  "), prompt.index("\n  #2  "))
 
     def test_color_is_used_only_for_terminals_without_no_color(self):
         master, slave = os.openpty()
@@ -699,7 +718,7 @@ class PrompterTests(unittest.TestCase):
         )
 
     def test_long_parent_is_shortened_to_two_lines(self):
-        self.output.responses = ["n\n"]
+        self.output.responses = ["v", "n\n"]
         request = dict(self.request, parent_cmdline="bash -c " + "x" * 300)
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
 

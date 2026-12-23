@@ -228,24 +228,24 @@ class ClientTests(unittest.TestCase):
                     first.start()
                     first_deadline = time.monotonic() + 2
                     while (
-                        output.getvalue().count("Secret request") < 1
+                        output.getvalue().count("\n  #1  ") < 1
                         and time.monotonic() < first_deadline
                     ):
                         time.sleep(0.01)
                     self.assertGreaterEqual(
-                        output.getvalue().count("Secret request"), 1
+                        output.getvalue().count("\n  #1  "), 1
                     )
 
                     second = threading.Thread(target=send_request, args=("second",))
                     second.start()
                     second_deadline = time.monotonic() + 5
                     while (
-                        output.getvalue().count("Decision [") < 2
+                        output.getvalue().count("\n  > ") < 2
                         and time.monotonic() < second_deadline
                     ):
                         time.sleep(0.01)
                     self.assertGreaterEqual(
-                        output.getvalue().count("Decision ["), 2
+                        output.getvalue().count("\n  > "), 2
                     )
                     time.sleep(0.3)
                     os.write(write_fd, b"yFake-PIN-7391\n")

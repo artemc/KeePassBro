@@ -872,7 +872,7 @@ class HardenedAgentTests(unittest.TestCase):
 
     def _wait_for_prompt(self, agent, owner_output):
         self._wait_until(
-            lambda: "Decision [" in owner_output.read_bytes().decode(
+            lambda: "\n  > " in owner_output.read_bytes().decode(
                 "utf-8", errors="replace"
             ),
             agent,
