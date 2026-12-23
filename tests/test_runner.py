@@ -234,6 +234,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(result.stderr), 4)
         self.assertTrue(result.truncated)
 
+    @unittest.skipIf(os.getuid() == 0, "root may enter any directory")
+    def test_forbidden_working_directory_is_named(self):
+        with tempfile.TemporaryDirectory() as directory:
+            os.chmod(directory, 0)
+            result = run(["true"], env=None, cwd=directory, timeout=5, limit=1024)
+            os.chmod(directory, 0o700)
+        self.assertEqual(result.exit, 126)
+        self.assertIn(b"accessing working directory", result.stderr)
+
     def test_missing_working_directory_has_distinct_bounded_error(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             missing_dir = Path(temp_dir) / "not-here"
@@ -417,6 +426,40 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNotNone(child_processes[0].poll())
         self.assertTrue(child_processes[0].stdout.closed)
         self.assertTrue(child_processes[0].stderr.closed)
+
+    def _run_holding(self, code, on_exit, timeout=20):
+        started = time.monotonic()
+        result = run(
+            ["sh", "-c", code],
+            env=None,
+            cwd=None,
+            timeout=timeout,
+            limit=1024,
+            on_exit=on_exit,
+        )
+        return result, time.monotonic() - started
+
+    def test_on_exit_is_called_once_and_the_held_output_is_closed(self):
+        calls = []
+        result, seconds = self._run_holding(
+            "echo out; sleep 6 & exit 3", lambda: calls.append(1)
+        )
+        self.assertEqual(calls, [1])
+        self.assertEqual((result.exit, result.stdout), (3, b"out\n"))
+        self.assertFalse(result.timed_out)
+        self.assertTrue(1.8 < seconds < 5, seconds)
+
+    def test_descendant_may_finish_its_output_before_on_exit(self):
+        calls = []
+        result, _seconds = self._run_holding(
+            "(sleep 0.4; echo late) & exit 0", lambda: calls.append(1)
+        )
+        self.assertEqual(result.stdout, b"late\n")
+        self.assertEqual(calls, [])
+
+    def test_running_command_still_times_out_with_on_exit(self):
+        result, _seconds = self._run_holding("sleep 30", lambda: None, timeout=0.3)
+        self.assertTrue(result.timed_out)
 
 
 if __name__ == "__main__":

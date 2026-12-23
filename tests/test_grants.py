@@ -124,6 +124,38 @@ class GrantsTests(unittest.TestCase):
             )
         )
 
+    def test_pass_environment_values_are_part_of_grant_key(self):
+        first = {"DEPLOY_ENV": "staging", "HOME": "/home/owner"}
+        equivalent = {"HOME": "/home/owner", "DEPLOY_ENV": "staging"}
+        changed = {"DEPLOY_ENV": "production", "HOME": "/home/owner"}
+        self.grants.add(
+            self.fields,
+            self.argv,
+            self.cwd,
+            self.exe,
+            ttl=60,
+            pass_env=first,
+        )
+
+        self.assertTrue(
+            self.grants.check(
+                self.fields,
+                self.argv,
+                self.cwd,
+                self.exe,
+                pass_env=equivalent,
+            )
+        )
+        self.assertFalse(
+            self.grants.check(
+                self.fields,
+                self.argv,
+                self.cwd,
+                self.exe,
+                pass_env=changed,
+            )
+        )
+
     def test_expired_grant_does_not_match(self):
         self.grants.add(self.fields, self.argv, self.cwd, self.exe, ttl=60)
         self.now = 160.0
@@ -148,7 +180,7 @@ class GrantsTests(unittest.TestCase):
         )
         self.assertEqual(
             self.grants._grants,
-            [(self.fields, live_argv, self.cwd, self.exe, None, 160.0)],
+            [(self.fields, live_argv, self.cwd, self.exe, None, (), 160.0)],
         )
         self.assertTrue(
             self.grants.check(self.fields, live_argv, self.cwd, self.exe)

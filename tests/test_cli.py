@@ -16,22 +16,30 @@ from passbro.vault import Vault
 from tests.make_fake_db import make
 
 
-_BROKER_ERRORS = (
-    "denied",
-    "timeout",
-    "no_such_field",
-    "executable_not_found",
-    "executable_changed",
-    "bad_request",
-    "internal_error",
-)
+_BROKER_ERRORS = {
+    "denied": 77,
+    "no_answer": 75,
+    "busy": 75,
+    "grant_ended": 75,
+    "executable_changed": 75,
+    "timeout": 124,
+    "executable_not_found": 127,
+    "bad_request": 2,
+    "no_such_field": 2,
+    "stopping": 69,
+    "scrub_off": 69,
+    "internal_error": 70,
+    "from_a_newer_agent": 70,
+}
 
 
 class _Prompter:
+    locked = False
+
     def __init__(self, decision):
         self.decision = decision
 
-    def idle(self):
+    def idle(self, request_number=None):
 
         self.statuses = getattr(self, "statuses", []) + ["<idle>"]
 
@@ -97,21 +105,29 @@ class CliTests(unittest.TestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         command = ["/tmp/tool with spaces", "--why", "two words", "--", "x"]
-        with patch("passbro.cli.client.run", return_value=response) as run:
-            with redirect_stdout(stdout), redirect_stderr(stderr):
-                result = cli.main(
-                    [
-                        "run",
-                        "--why",
-                        "show status",
-                        "-e",
-                        "TOKEN=service/token/password",
-                        "--timeout",
-                        "3",
-                        "--",
-                        *command,
-                    ]
-                )
+        with patch.dict(
+            os.environ,
+            {"API_REGION": "test-region", "HOME": "/client/home"},
+        ):
+            with patch("passbro.cli.client.run", return_value=response) as run:
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    result = cli.main(
+                        [
+                            "run",
+                            "--why",
+                            "show status",
+                            "-e",
+                            "TOKEN=service/token/password",
+                            "--env",
+                            "API_REGION",
+                            "--env",
+                            "HOME",
+                            "--timeout",
+                            "3",
+                            "--",
+                            *command,
+                        ]
+                    )
 
         self.assertEqual(result, 23)
         self.assertEqual(run.call_args.args[:3], (
@@ -119,9 +135,76 @@ class CliTests(unittest.TestCase):
             {"TOKEN": "service/token/password"},
             command,
         ))
-        self.assertEqual(run.call_args.kwargs, {"timeout": 3})
+        self.assertEqual(
+            run.call_args.kwargs,
+            {
+                "timeout": 3,
+                "pass_env": {"API_REGION": "test-region", "HOME": "/client/home"},
+                "root": False,
+            },
+        )
         self.assertEqual(stdout.getvalue(), "command output\n")
         self.assertEqual(stderr.getvalue(), "command warning\n")
+
+    def test_only_root_goes_without_secrets(self):
+        response = {"ok": True, "exit": 0, "stdout_b64": "", "stderr_b64": ""}
+        for options, status, calls in (([], 2, 0), (["--root"], 0, 1)):
+            with patch("passbro.cli.client.run", return_value=response) as run:
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    result = cli.main(["run", "--why", "x", *options, "--", "id"])
+            self.assertEqual((result, run.call_count), (status, calls))
+        self.assertIs(run.call_args.kwargs["root"], True)
+
+    def test_missing_cli_environment_variable_returns_two_without_contacting_agent(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("passbro.cli.client.run") as run:
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    result = cli.main(
+                        [
+                            "run",
+                            "--why",
+                            "test missing environment",
+                            "-e",
+                            "TOKEN=service/token/password",
+                            "--env",
+                            "MISSING_VALUE",
+                            "--",
+                            "/bin/true",
+                        ]
+                    )
+
+        self.assertEqual(result, 2)
+        self.assertIn("environment variable is not set: MISSING_VALUE", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+        run.assert_not_called()
+
+    def test_missing_cli_environment_name_is_escaped_in_error(self):
+        unsafe_name = "MISSING\nESC\x1b"
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("passbro.cli.client.run") as run:
+                with redirect_stderr(stderr):
+                    result = cli.main(
+                        [
+                            "run",
+                            "--why",
+                            "test missing environment",
+                            "-e",
+                            "TOKEN=service/token/password",
+                            "--env",
+                            unsafe_name,
+                            "--",
+                            "/bin/true",
+                        ]
+                    )
+
+        self.assertEqual(result, 2)
+        self.assertIn(r"MISSING\nESC\x1b", stderr.getvalue())
+        self.assertNotIn("\x1b", stderr.getvalue())
+        self.assertNotIn("MISSING\nESC", stderr.getvalue())
+        run.assert_not_called()
 
     def test_run_converts_signal_exit_status_to_shell_status(self):
         response = {
@@ -162,6 +245,20 @@ class CliTests(unittest.TestCase):
                     expected_stderr += "passbro: output truncated\n"
                 self.assertEqual(stderr.getvalue(), expected_stderr)
 
+    def test_run_says_that_the_agent_was_stopping(self):
+        response = {
+            "ok": True, "exit": -15, "stdout_b64": "", "stderr_b64": "",
+            "truncated": False, "agent_stopping": True,
+        }
+        stderr = io.StringIO()
+        with patch("passbro.cli.client.run", return_value=response):
+            with redirect_stderr(stderr):
+                result = cli.main(
+                    ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
+                )
+        self.assertEqual(result, 143)
+        self.assertIn("the agent is stopping", stderr.getvalue())
+
     def test_run_broken_stdout_preserves_stderr_and_returns_one(self):
         response = {
             "ok": True,
@@ -181,14 +278,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "stderr preserved\n")
         self.assertNotIn("Traceback", stderr.getvalue())
 
-    def test_client_error_returns_one_for_run_and_ls(self):
+    def test_client_error_returns_70_for_run_and_ls(self):
         with patch("passbro.cli.client.run", side_effect=client.ClientError):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 70)
         self.assertIn("communication error", stderr.getvalue())
         self.assertNotIn("Traceback", stderr.getvalue())
 
@@ -196,7 +293,7 @@ class CliTests(unittest.TestCase):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 result = cli.main(["ls"])
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 70)
         self.assertIn("communication error", stderr.getvalue())
         self.assertNotIn("Traceback", stderr.getvalue())
 
@@ -233,10 +330,11 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertIn("usage: passbro run", stdout.getvalue())
+        self.assertIn("--env NAME", stdout.getvalue())
         self.assertEqual(stderr.getvalue(), "")
 
-    def test_run_reports_each_protocol_error_and_returns_one(self):
-        for code in _BROKER_ERRORS:
+    def test_run_reports_each_protocol_error_with_its_exit_code(self):
+        for code, status in _BROKER_ERRORS.items():
             with self.subTest(code=code):
                 stdout = io.StringIO()
                 stderr = io.StringIO()
@@ -250,8 +348,8 @@ class CliTests(unittest.TestCase):
                         result = cli.main(
                             ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                         )
-                self.assertEqual(result, 1)
-                self.assertIn(f"safe response for {code}", stderr.getvalue())
+                self.assertEqual(result, status)
+                self.assertIn(f"passbro: safe response for {code}", stderr.getvalue())
                 self.assertEqual(stdout.getvalue(), "")
 
     def test_run_handles_malformed_error_code_without_crashing(self):
@@ -262,10 +360,10 @@ class CliTests(unittest.TestCase):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 70)
         self.assertIn("passbro agent returned an error", stderr.getvalue())
 
-    def test_missing_agent_returns_two_with_message(self):
+    def test_missing_agent_returns_69_with_message(self):
         stderr = io.StringIO()
         with patch(
             "passbro.cli.client.run", side_effect=client.AgentUnavailable
@@ -274,7 +372,7 @@ class CliTests(unittest.TestCase):
                 result = cli.main(
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
-        self.assertEqual(result, 2)
+        self.assertEqual(result, 69)
         self.assertIn("passbro agent is not running", stderr.getvalue())
 
     def test_ls_prints_field_addresses_without_values(self):
@@ -308,7 +406,13 @@ class CliTests(unittest.TestCase):
             with _running_broker(directory, service) as socket_path:
                 stdout = io.StringIO()
                 stderr = io.StringIO()
-                with patch.dict(os.environ, {"PASSBRO_SOCK": os.fspath(socket_path)}):
+                with patch.dict(
+                    os.environ,
+                    {
+                        "PASSBRO_SOCK": os.fspath(socket_path),
+                        "API_REGION": "test-region",
+                    },
+                ):
                     with redirect_stdout(stdout), redirect_stderr(stderr):
                         result = cli.main(
                             [
@@ -317,17 +421,19 @@ class CliTests(unittest.TestCase):
                                 "print fake database token",
                                 "-e",
                                 "TOKEN=porkbun/api-key/password",
+                                "--env",
+                                "API_REGION",
                                 "--timeout",
                                 "5",
                                 "--",
                                 sys.executable,
                                 "-c",
-                                "import os; print(os.environ['TOKEN']); print('command stderr', file=__import__('sys').stderr)",
+                                "import os; print(os.environ['TOKEN']); print('region=' + os.environ['API_REGION']); print('command stderr', file=__import__('sys').stderr)",
                             ]
                         )
 
         self.assertEqual(result, 0)
-        self.assertEqual(stdout.getvalue(), "[hidden]\n")
+        self.assertEqual(stdout.getvalue(), "[hidden:TOKEN]\nregion=test-region\n")
         self.assertEqual(stderr.getvalue(), "command stderr\n")
         self.assertNotIn("FAKE-porkbun-key-123456", stdout.getvalue())
 
@@ -346,6 +452,7 @@ class CliTests(unittest.TestCase):
                 environment = dict(os.environ)
                 environment["PASSBRO_SOCK"] = os.fspath(socket_path)
                 environment["PASSBRO_LOG"] = os.fspath(Path(directory) / "log.jsonl")
+                environment["API_REGION"] = "test-region"
                 result = subprocess.run(
                     [
                         sys.executable,
@@ -356,12 +463,14 @@ class CliTests(unittest.TestCase):
                         "test signal status",
                         "-e",
                         "TOKEN=porkbun/api-key/password",
+                        "--env",
+                        "API_REGION",
                         "--timeout",
                         "5",
                         "--",
                         "sh",
                         "-c",
-                        "kill -9 $$",
+                        'test "$API_REGION" = test-region && kill -9 $$',
                     ],
                     cwd=Path(__file__).resolve().parents[1],
                     env=environment,

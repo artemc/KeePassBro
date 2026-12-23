@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import call, Mock, patch
 
 from passbro import broker, client
-from passbro.prompt import Prompter
+from passbro.prompt import Pin, Prompter
 
 
 @contextmanager
@@ -76,6 +76,9 @@ def _raw_response_server(directory, response_bytes):
 
 
 class _FakeVault:
+    def asks_every_time(self, _reference):
+        return False
+
     def resolve(self, reference):
         return "fake-secret-value"
 
@@ -87,10 +90,12 @@ class _Audit:
 
 class _QueuedPrompter(Prompter):
     def __init__(self, input, output):
-        super().__init__(input=input, output=output, timeout=1)
+        super().__init__(
+            input=input, output=output, timeout=1, pin=Pin("Fake-PIN-7391")
+        )
         self._timeout_lock = threading.Lock()
 
-    def idle(self):
+    def idle(self, request_number=None):
 
         self.statuses = getattr(self, "statuses", []) + ["<idle>"]
 
@@ -110,7 +115,7 @@ class _QueuedPrompter(Prompter):
 
 
 class ClientTests(unittest.TestCase):
-    def test_run_sends_client_context_and_keeps_argv(self):
+    def test_run_sends_only_explicit_environment_and_keeps_argv(self):
         response = {"ok": True, "exit": 0}
         with tempfile.TemporaryDirectory() as directory:
             with _response_server(directory, response) as (path, received):
@@ -119,6 +124,7 @@ class ClientTests(unittest.TestCase):
                     {"SERVICE_TOKEN": "service/token/password"},
                     ["/bin/echo", "--why", "value with spaces"],
                     timeout=17,
+                    pass_env={"API_REGION": "example-region"},
                     socket_path=path,
                 )
 
@@ -129,7 +135,10 @@ class ClientTests(unittest.TestCase):
         )
         self.assertEqual(received["payload"]["cwd"], os.getcwd())
         self.assertTrue(os.path.isabs(received["payload"]["cwd"]))
-        self.assertEqual(received["payload"]["client_env"], dict(os.environ))
+        self.assertNotIn("client_env", received["payload"])
+        self.assertEqual(
+            received["payload"]["pass_env"], {"API_REGION": "example-region"}
+        )
         self.assertEqual(received["payload"]["timeout"], 17)
         self.assertEqual(
             received["payload"]["env"],
@@ -229,17 +238,17 @@ class ClientTests(unittest.TestCase):
 
                     second = threading.Thread(target=send_request, args=("second",))
                     second.start()
-                    second_deadline = time.monotonic() + 2
+                    second_deadline = time.monotonic() + 5
                     while (
-                        output.getvalue().count("Secret request") < 2
+                        output.getvalue().count("Decision [") < 2
                         and time.monotonic() < second_deadline
                     ):
                         time.sleep(0.01)
                     self.assertGreaterEqual(
-                        output.getvalue().count("Secret request"), 2
+                        output.getvalue().count("Decision ["), 2
                     )
                     time.sleep(0.3)
-                    os.write(write_fd, b"1\n")
+                    os.write(write_fd, b"yFake-PIN-7391\n")
 
                     first.join(timeout=3)
                     second.join(timeout=3)

@@ -1,15 +1,22 @@
 """Client for the local passbro agent."""
 
+import base64
 import json
 import math
 import os
 from pathlib import Path
 import socket
+import time
 
 
 _PROMPT_TIMEOUT_SECONDS = 120
 _RESPONSE_RESERVE_SECONDS = 10
 _LS_TIMEOUT_SECONDS = 10
+_CONNECT_RETRY_SECONDS = 5
+_SCRUB_TIMEOUT_SECONDS = 10
+# Base64 and JSON keep this within the 1 MiB request line of the broker.
+MAX_SCRUB_BYTES = 700 * 1024
+MAX_SCRUB_TEXTS = 1000
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
@@ -77,14 +84,25 @@ def request(payload, *, socket_path=None):
         raise AgentUnavailable from None
     try:
         connection.settimeout(response_timeout)
-        try:
-            connection.connect(os.fspath(socket_path))
-        except OSError:
-            raise AgentUnavailable from None
+        retry_until = time.monotonic() + _CONNECT_RETRY_SECONDS
+        while True:
+            try:
+                connection.connect(os.fspath(socket_path))
+                break
+            except BlockingIOError:
+                # The agent is there, but its queue of connections is full.
+                if time.monotonic() >= retry_until:
+                    raise ClientError("agent is busy") from None
+                time.sleep(0.05)
+            except OSError:
+                raise AgentUnavailable from None
 
         try:
             connection.sendall(encoded)
-            connection.settimeout(None)
+            # The owner may take long to answer a run; nobody answers a scrub.
+            connection.settimeout(
+                _SCRUB_TIMEOUT_SECONDS if payload.get("op") == "scrub" else None
+            )
             response_bytes = bytearray()
             while True:
                 chunk = connection.recv(65536)
@@ -116,20 +134,60 @@ def request(payload, *, socket_path=None):
     return response
 
 
-def run(why, env, argv, timeout=600, *, socket_path=None):
+def run(
+    why, env, argv, timeout=600, *, pass_env=None, root=False, socket_path=None
+):
     """Ask the agent to run argv with the requested KeePass fields."""
     payload = {
         "op": "run",
         "why": why,
         "env": dict(env),
+        "pass_env": dict(pass_env or {}),
         "argv": list(argv),
         "cwd": os.getcwd(),
-        "client_env": dict(os.environ),
         "timeout": timeout,
     }
+    if root:
+        payload["root"] = True
     return request(payload, socket_path=socket_path)
 
 
 def ls(*, socket_path=None):
     """List entry paths and field names from the agent."""
     return request({"op": "ls"}, socket_path=socket_path)
+
+
+def scrub(texts, *, exposed=False, socket_path=None):
+    """Hide issued secrets in ``texts``, a list of bytes.
+
+    Returns the agent's response. If it is ``ok``, ``texts`` in it is a list of
+    bytes, with None for a text that has not changed, and ``hidden`` has the
+    names of the secrets. The texts must be within ``MAX_SCRUB_BYTES`` and
+    ``MAX_SCRUB_TEXTS`` together. ``exposed`` means that the agent reads the
+    texts unchanged, so the owner has to be warned.
+    """
+    payload = {
+        "op": "scrub",
+        "texts": [base64.b64encode(text).decode("ascii") for text in texts],
+        "exposed": exposed,
+    }
+    response = request(payload, socket_path=socket_path)
+    if not response["ok"]:
+        return response
+    masked = response.get("texts")
+    hidden = response.get("hidden")
+    if (
+        not isinstance(masked, list)
+        or len(masked) != len(texts)
+        or not isinstance(hidden, list)
+        or not all(isinstance(name, str) for name in hidden)
+    ):
+        raise ClientError("invalid response")
+    try:
+        response["texts"] = [
+            None if text is None else base64.b64decode(text, validate=True)
+            for text in masked
+        ]
+    except (TypeError, ValueError):
+        raise ClientError("invalid response") from None
+    return response

@@ -1,19 +1,28 @@
 import io
 import os
 import select
+import shlex
 import termios
 import threading
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 
-from passbro.prompt import Prompter
+from passbro import term
+from passbro.prompt import DECISION_TEXT, Pin, Prompter, valid_pin
+
+
+_PIN_TEXT = "Fake-PIN-7391"
+_PIN = Pin(_PIN_TEXT)
+_ONCE = f"y{_PIN_TEXT}\n"
+_HOUR = f"h{_PIN_TEXT}\n"
 
 
 class _PromptOutput(io.StringIO):
     """Pipe answers only after the corresponding prompt has been flushed."""
 
-    _PROMPT_MARKER = "Decision [n/1/h]: "
+    _PROMPT_MARKER = DECISION_TEXT
 
     def __init__(self, write_fd):
         super().__init__()
@@ -29,13 +38,44 @@ class _PromptOutput(io.StringIO):
         if self._PROMPT_MARKER in value:
             self.answer_prompt_count += value.count(self._PROMPT_MARKER)
             self.events.append("question_written")
-        self.answer_prompt_count += value.count("Enter n, 1 or h: ")
+        self.answer_prompt_count += value.count("Wrong answer (")
         return result
 
     def flush(self):
         result = super().flush()
         self.events.append("output_flushed")
         return result
+
+
+def _columns(text):
+    width = 0
+    for char in text:
+        category = unicodedata.category(char)
+        if category in {"Mn", "Me", "Cf"}:
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+    return width
+
+
+def _screen_rows(text, width):
+    rows = []
+    for physical_line in text.split("\n"):
+        row = []
+        row_width = 0
+        for char in physical_line:
+            char_width = _columns(char)
+            if char_width and row_width + char_width > width:
+                rows.append("".join(row))
+                row = []
+                row_width = 0
+            row.append(char)
+            row_width += char_width
+        rows.append("".join(row))
+    return rows
+
+
+def _conservative_columns(text):
+    return sum(2 if ord(char) > 0x7f else 1 for char in text)
 
 
 class PrompterTests(unittest.TestCase):
@@ -81,43 +121,43 @@ class PrompterTests(unittest.TestCase):
         )
 
     def test_choices_map_to_decisions(self):
-        self.output.responses = ["n\n", "1\n", "h\n"]
+        self.output.responses = ["n\n", _ONCE, _HOUR]
 
         with self._answer_when_reading():
             for expected in ("deny", "once", "hour"):
                 with self.subTest(expected=expected):
                     self.assertEqual(
-                        Prompter(self.input, self.output, timeout=1).ask(self.request),
+                        Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request),
                         expected,
                     )
 
     def test_invalid_answer_reprompts_until_valid(self):
-        self.output.responses = ["maybe\n1\n"]
+        self.output.responses = ["maybe\n" + _ONCE]
 
         with self._answer_when_reading():
             self.assertEqual(
-                Prompter(self.input, self.output, timeout=1).ask(self.request), "once"
+                Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request), "once"
             )
-        self.assertIn("Enter n, 1 or h", self.output.getvalue())
+        self.assertIn("Wrong answer (2 attempts left)", self.output.getvalue())
 
     def test_timeout_denies_with_message(self):
         started = time.monotonic()
 
-        result = Prompter(self.input, self.output, timeout=0.02).ask(self.request)
+        result = Prompter(self.input, self.output, pin=_PIN, timeout=0.02).ask(self.request)
 
-        self.assertEqual(result, "deny")
+        self.assertEqual(result, "timeout")
         self.assertLess(time.monotonic() - started, 1)
         self.assertTrue(self.output.getvalue().endswith("timed out - denied\n"))
 
     def test_late_input_is_flushed_before_next_request(self):
-        prompter = Prompter(self.input, self.output, timeout=0.02)
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=0.02)
 
-        self.assertEqual(prompter.ask(self.request), "deny")
-        self._answer("1\n")
-        self.assertEqual(prompter.ask(self.request), "deny")
+        self.assertEqual(prompter.ask(self.request), "timeout")
+        self._answer(_ONCE)
+        self.assertEqual(prompter.ask(self.request), "timeout")
 
         output = self.output.getvalue()
-        self.assertEqual(output.count("Decision [n/1/h]: "), 2)
+        self.assertEqual(output.count(DECISION_TEXT), 2)
         self.assertEqual(output.count("timed out - denied\n"), 2)
 
     def test_input_available_after_deadline_is_denied(self):
@@ -127,14 +167,14 @@ class PrompterTests(unittest.TestCase):
             return next(monotonic_values, 130.1)
 
         def seed_input(fd, queue):
-            self._answer("1\n")
+            self._answer(_ONCE)
 
         with patch("passbro.prompt.os.isatty", return_value=True), patch(
             "passbro.prompt.termios.tcflush", side_effect=seed_input
         ), patch("passbro.prompt.time.monotonic", side_effect=monotonic):
-            result = Prompter(self.input, self.output, timeout=120).ask(self.request)
+            result = Prompter(self.input, self.output, pin=_PIN, timeout=120).ask(self.request)
 
-        self.assertEqual(result, "deny")
+        self.assertEqual(result, "timeout")
         self.assertIn("timed out - denied\n", self.output.getvalue())
 
     def test_tty_input_is_flushed_after_question_is_written(self):
@@ -148,7 +188,7 @@ class PrompterTests(unittest.TestCase):
         ), patch(
             "passbro.prompt.termios.tcflush", side_effect=flush_input
         ) as tcflush:
-            result = Prompter(self.input, self.output, timeout=1).ask(self.request)
+            result = Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         self.assertEqual(result, "deny")
         tcflush.assert_called_once_with(self.read_fd, termios.TCIFLUSH)
@@ -162,19 +202,19 @@ class PrompterTests(unittest.TestCase):
         )
 
     def test_overlong_answer_is_discarded_and_reprompted(self):
-        self.output.responses = ["é" * 33 + "\n1\n"]
+        self.output.responses = ["é" * 33 + "\n" + _ONCE]
 
         with self._answer_when_reading():
-            result = Prompter(self.input, self.output, timeout=1).ask(self.request)
+            result = Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         self.assertEqual(result, "once")
-        self.assertIn("Enter n, 1 or h", self.output.getvalue())
+        self.assertIn("Wrong answer (2 attempts left)", self.output.getvalue())
 
     def test_prompt_displays_request_context_and_shell_quoted_argv(self):
         self.output.responses = ["n\n"]
 
         with self._answer_when_reading():
-            Prompter(self.input, self.output, timeout=1).ask(self.request)
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         prompt = self.output.getvalue()
         self.assertRegex(prompt, r"Secret request #1 +\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
@@ -185,6 +225,82 @@ class PrompterTests(unittest.TestCase):
         self.assertIn("Reason      renew the domain", prompt)
         self.assertIn("PORKBUN_KEY = porkbun/api-key/password", prompt)
         self.assertIn("Command     './renew domain.sh' --check", prompt)
+        thin_rule = "\n" + "\u2500" * 72 + "\n"
+        main, details, answer = prompt.split(thin_rule)[:3]
+        labels = [
+            [line.split()[0] for line in block.splitlines() if line.startswith("  ")]
+            for block in (main, details)
+        ]
+        self.assertEqual(labels[0], ["Secrets", "Command", "Reason"])
+        self.assertEqual(labels[1], ["Parent", "Directory", "Executable", "Client"])
+        self.assertTrue(answer.startswith("  n: deny"))
+        self.assertNotIn(" chars", prompt)
+
+    def test_long_details_cannot_push_the_secrets_and_the_command_away(self):
+        request = dict(
+            self.request,
+            root=True,
+            why="r" * 5000,
+            pass_env={f"REGION_{index}": "v" * 500 for index in range(8)},
+        )
+        prompter = Prompter(self.input, self.output, pin=_PIN)
+        with patch(
+            "passbro.prompt.shutil.get_terminal_size",
+            return_value=os.terminal_size((80, 24)),
+        ):
+            rows = prompter._render(request).splitlines()
+        visible = "\n".join(rows[-23:])
+        for text in ("RUNS AS ROOT", "PORKBUN_KEY = ", "'./renew domain.sh' --check"):
+            self.assertIn(text, visible)
+        self.assertEqual(sum("rrrr" in row for row in rows), 4)
+
+    def test_prompt_displays_explicit_environment_values(self):
+        self.output.responses = ["n\n"]
+        request = dict(
+            self.request,
+            pass_env={"HOME": "/home/client", "API_REGION": "east\x1b[31m"},
+        )
+
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+        prompter._color = True
+        with self._answer_when_reading():
+            prompter.ask(request)
+
+        prompt = self.output.getvalue()
+        self.assertIn("\x1b[2mHOME=/home/client\x1b[0m", prompt)
+        self.assertIn(r"API_REGION=east\x1b[31m", prompt)
+        self.assertNotIn("east" + "\x1b[31m", prompt)
+
+    def test_long_explicit_environment_value_wraps_under_value_column(self):
+        self.output.responses = ["n\n"]
+        request = dict(self.request, pass_env={"API_REGION": "x" * 150})
+
+        with self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
+
+        lines = self.output.getvalue().splitlines()
+        continuation = [
+            line for line in lines if line.startswith(" " * 14) and line.strip()
+        ]
+        self.assertTrue(continuation)
+        self.assertTrue(all(set(line.strip()) == {"x"} for line in continuation))
+
+    def test_only_first_explicit_environment_line_has_a_label(self):
+        self.output.responses = ["n\n"]
+        request = dict(
+            self.request,
+            pass_env={"HOME": "/home/client", "API_REGION": "east"},
+        )
+
+        with self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
+
+        lines = self.output.getvalue().splitlines()
+        env_lines = [line for line in lines if "HOME=/home/client" in line or "API_REGION=east" in line]
+        self.assertEqual(len(env_lines), 2)
+        self.assertTrue(env_lines[0].startswith("  Env "))
+        self.assertTrue(env_lines[1].startswith(" " * 14))
+        self.assertEqual(self.output.getvalue().count("Env"), 1)
 
     def test_prompt_displays_executable_write_warning(self):
         self.output.responses = ["n\n"]
@@ -195,11 +311,16 @@ class PrompterTests(unittest.TestCase):
         )
 
         with self._answer_when_reading():
-            Prompter(self.input, self.output, timeout=1).ask(request)
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
 
         self.assertIn(
             "\u26a0 Warning: The file or its directory is writable by the agent",
             self.output.getvalue(),
+        )
+
+        self.assertLess(
+            self.output.getvalue().index("Warning:"),
+            self.output.getvalue().index("n: deny"),
         )
 
     def test_terminal_control_characters_are_escaped(self):
@@ -207,7 +328,7 @@ class PrompterTests(unittest.TestCase):
         request = dict(self.request, why="approve\x1b[31m\nforged")
 
         with self._answer_when_reading():
-            Prompter(self.input, self.output, timeout=1).ask(request)
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
 
         prompt = self.output.getvalue()
         self.assertIn(r"approve\x1b[31m\x0aforged", prompt)
@@ -221,16 +342,219 @@ class PrompterTests(unittest.TestCase):
         )
 
         with self._answer_when_reading():
-            Prompter(self.input, self.output, timeout=1).ask(request)
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
 
         prompt = self.output.getvalue()
         self.assertIn(r"run\u202e\u200b\u2028\u2029\ue000\u0378", prompt)
         for char in ("\u202e", "\u200b", "\u2028", "\u2029", "\ue000", "\u0378"):
             self.assertNotIn(char, prompt)
 
+    def test_multiline_command_continuations_are_prefixed(self):
+        self.output.responses = ["n\n"]
+        request = dict(
+            self.request,
+            argv=["tool", "first\nDecision [n/1/h]: fake\nExecutable fake"],
+        )
+
+        with self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
+
+        lines = self.output.getvalue().splitlines()
+        command_line = next(i for i, line in enumerate(lines) if line.startswith("  Command"))
+        summary_line = next(i for i, line in enumerate(lines) if " chars, 3 lines" in line)
+        continuation_lines = lines[command_line + 1 : summary_line]
+        self.assertTrue(
+            any(
+                line.startswith(" " * 14 + "| Decision [n/1/h]: fake")
+                for line in continuation_lines
+            )
+        )
+        self.assertTrue(
+            any(
+                line.startswith(" " * 14 + "| Executable fake")
+                for line in continuation_lines
+            )
+        )
+        self.assertFalse(any(line.startswith("  Executable fake") for line in lines))
+
+    def test_context_fields_keep_their_ends_and_use_at_most_two_rows(self):
+        self.output.responses = ["n\n"]
+        request = dict(
+            self.request,
+            exe="/begin-executable/" + "x" * 150 + "/finish-executable",
+            cwd="/begin-directory/" + "y" * 150 + "/finish-directory",
+            parent_cmdline="begin-parent " + "z" * 150 + " finish-parent",
+        )
+
+        with self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
+
+        lines = self.output.getvalue().splitlines()
+        for label, beginning, ending in (
+            ("Executable", "/begin-executable/", "/finish-executable"),
+            ("Directory", "/begin-directory/", "/finish-directory"),
+            ("Parent", "begin-parent", "finish-parent"),
+        ):
+            with self.subTest(label=label):
+                start = next(i for i, line in enumerate(lines) if line.startswith(f"  {label}"))
+                shown = [lines[start][14:]]
+                if start + 1 < len(lines) and lines[start + 1].startswith(" " * 14):
+                    shown.append(lines[start + 1][14:])
+                self.assertLessEqual(len(shown), 2)
+                combined = "".join(shown)
+                self.assertIn(beginning, combined)
+                self.assertIn("...", combined)
+                self.assertIn(ending, combined)
+
+    def test_full_request_keeps_command_size_and_choices_in_last_24_rows(self):
+        self.output.responses = ["n\n"]
+        request = dict(
+            self.request,
+            why="r" * 200,
+            env={f"SECRET_{index}": "reference/" + "r" * 100 for index in range(8)},
+            pass_env={f"REGION_{index}": "v" * 56 for index in range(8)},
+            argv=["tool", "x" * 295],
+            warning="The file or its directory is writable by the agent - "
+            "an h grant does not protect against replacement.",
+        )
+        command = shlex.join(request["argv"])
+        self.assertEqual(len(command), 300)
+
+        with patch(
+            "passbro.prompt.shutil.get_terminal_size",
+            return_value=os.terminal_size((60, 24)),
+        ), self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
+
+        rows = _screen_rows(self.output.getvalue(), 60)
+        visible = "\n".join(rows[-24:])
+        self.assertIn("Command", visible)
+        self.assertIn("300 chars", visible)
+        self.assertIn("n: deny   y: allow once   h: allow for 1 hour", visible)
+        self.assertLessEqual(max(_columns(row) for row in rows), 60)
+
+    def test_urgent_status_survives_a_full_queue(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN)
+        prompter._interaction_active = True
+        for number in range(60):
+            prompter.status("*", f"line {number}", "")
+        prompter.status("!", "urgent line", "", urgent=True)
+        prompter._interaction_active = False
+        prompter._flush_pending_display()
+        self.assertIn("urgent line", self.output.getvalue())
+        self.assertNotIn("line 59", self.output.getvalue())
+
+    def test_tagged_entry_takes_the_hour_away_and_says_why(self):
+        for tagged in (False, True):
+            with self.subTest(tagged=tagged):
+                output = Prompter(self.input, self.output, pin=_PIN)._render(
+                    dict(self.request, once_only=["TOKEN"] if tagged else [])
+                )
+                self.assertEqual("tagged passbro-once, 1 hour is not offered: TOKEN" in " ".join(output.split()), tagged)
+                self.assertEqual("h: allow for 1 hour" in output, not tagged)
+                self.assertEqual("h<PIN>" in output, not tagged)
+                self.assertNotIn("not identified", output)
+
+    def test_wide_text_wraps_every_field_under_its_label_column(self):
+        request = dict(
+            self.request,
+            why="界" * 12 + "  Command forged reason " + "\u3000" * 12,
+            env={"TOKEN": "vault/" + "界" * 8 + "  Parent forged reference"},
+            pass_env={"REGION": "東" * 8 + "  Reason forged environment"},
+            argv=["tool", "x" * 10 + "\u3000" * 8 + "  Parent forged command"],
+        )
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+        with patch(
+            "passbro.prompt.shutil.get_terminal_size",
+            return_value=os.terminal_size((60, 24)),
+        ):
+            rendered = prompter._render(request)
+        rows = _screen_rows(rendered, 60)
+        start = next(i for i, row in enumerate(rows) if row.startswith("  Secrets"))
+        end = next(i for i, row in enumerate(rows) if DECISION_TEXT in row)
+        fields = rows[start : end + 1]
+        indent = " " * 14
+        self.assertTrue(
+            all(row.startswith("  ") or set(row) == {"\u2500"} for row in fields),
+            fields,
+        )
+        for marker in (
+            "Command forged reaso",
+            "Parent forged ",
+            "Reason forged environ",
+            "Parent forge",
+        ):
+            self.assertIn(marker, rendered)
+
+    def test_narrow_window_uses_40_columns_and_keeps_choices_whole(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+        with patch(
+            "passbro.prompt.shutil.get_terminal_size",
+            return_value=os.terminal_size((25, 24)),
+        ):
+            rendered = prompter._render(self.request)
+            self.assertEqual(prompter._width(), 40)
+
+        choices = [line.strip() for line in rendered.splitlines() if ": " in line]
+        self.assertIn("n: deny   y: allow once", choices)
+        self.assertIn("h: allow for 1 hour", choices)
+        self.assertFalse(any(line.endswith("allow for") for line in choices))
+        self.assertLessEqual(max(_columns(line) for line in rendered.splitlines()), 40)
+
+    def test_lone_surrogate_is_escaped_for_terminal(self):
+        self.output.responses = ["n\n"]
+        request = dict(self.request, why="reason\ud800")
+
+        with self._answer_when_reading():
+            Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
+
+        prompt = self.output.getvalue()
+        self.assertIn(r"reason\ud800", prompt)
+        self.assertNotIn("\ud800", prompt)
+
+    def test_variation_selectors_are_escaped_and_fields_fit_conservative_rows(self):
+        payload = "\u263a\ufe0f" * 23 + "  Decision ok? FAKE"
+        request = dict(
+            self.request,
+            why=payload,
+            env={"TOKEN": payload},
+            pass_env={"HOME": payload},
+            argv=["tool", payload],
+        )
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+
+        with patch(
+            "passbro.prompt.shutil.get_terminal_size",
+            return_value=os.terminal_size((60, 24)),
+        ):
+            rendered = prompter._render(request)
+
+        self.assertIn(r"\ufe0f", rendered)
+        self.assertEqual(Prompter._char_width("\u263a"), 2)
+        rows = rendered.splitlines()
+        for label in ("Reason", "Secrets", "Env", "Command"):
+            with self.subTest(label=label):
+                start = next(
+                    index
+                    for index, row in enumerate(rows)
+                    if row.startswith("  " + label.ljust(11) + " ")
+                )
+                field_rows = [rows[start]]
+                for row in rows[start + 1 :]:
+                    if row.startswith(" " * 14):
+                        field_rows.append(row)
+                    else:
+                        break
+                self.assertTrue(
+                    all(_conservative_columns(row) <= 60 for row in field_rows)
+                )
+                self.assertTrue(
+                    all(row.startswith(" " * 14) for row in field_rows[1:])
+                )
+
     def test_concurrent_requests_are_serialized_in_prompt_order(self):
-        self.output.responses = ["1\n", "h\n"]
-        prompter = Prompter(self.input, self.output, timeout=1)
+        self.output.responses = [_ONCE, _HOUR]
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         results = []
         first = threading.Thread(target=lambda: results.append(prompter.ask(self.request)))
         second_request = dict(self.request, pid=9876)
@@ -248,27 +572,61 @@ class PrompterTests(unittest.TestCase):
         self.assertFalse(second.is_alive())
         self.assertCountEqual(results, ["once", "hour"])
         prompt = self.output.getvalue()
-        self.assertEqual(prompt.count("Decision [n/1/h]: "), 2)
+        self.assertEqual(prompt.count(DECISION_TEXT), 2)
         self.assertEqual(prompt.count("Client PID"), 2)
-        first_decision = prompt.index("Decision [n/1/h]: ")
+        first_decision = prompt.index(DECISION_TEXT)
         second_header = prompt.index("Secret request #2", first_decision + 1)
         self.assertGreater(second_header, first_decision)
+
+    def test_first_request_lines_do_not_enter_second_open_question(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=10)
+        results = []
+        second = threading.Thread(
+            target=lambda: results.append(
+                prompter.ask(dict(self.request, request_number=2))
+            )
+        )
+        second.start()
+        deadline = time.monotonic() + 5
+        while self.output.question_count < 1 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        self.assertEqual(self.output.question_count, 1)
+
+        prompter.status("•", "#1 first command finished", "2")
+        prompter.idle(1)
+        self._answer(_ONCE)
+        second.join(timeout=10)
+
+        self.assertFalse(second.is_alive())
+        output = self.output.getvalue()
+        second_header = output.index("Secret request #2")
+        second_decision = output.index(DECISION_TEXT, second_header)
+        second_outcome = output.index("#2 \u2713 allowed once")
+        first_status = output.index("#1 \u2022 first command finished")
+        self.assertNotIn(
+            "#1 \u2022 first command finished", output[second_header:second_outcome]
+        )
+        self.assertLess(second_decision, second_outcome)
+        self.assertLess(second_outcome, first_status)
 
     def test_outcome_line_is_written_after_each_decision(self):
         for answer, text in (
             ("n\n", "\u2717 denied"),
-            ("1\n", "\u2713 allowed once"),
-            ("h\n", "\u2713 allowed for 1 hour"),
+            (_ONCE, "\u2713 allowed once"),
+            (_HOUR, "\u2713 allowed for 1 hour"),
         ):
             with self.subTest(answer=answer):
                 self.output.responses = [answer]
                 with self._answer_when_reading():
-                    Prompter(self.input, self.output, timeout=1).ask(self.request)
-                self.assertTrue(self.output.getvalue().endswith(f"  {text}\n"))
+                    Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
+                mark, message = text.split(" ", 1)
+                self.assertTrue(
+                    self.output.getvalue().endswith(f"  #1 {mark} {message}\n")
+                )
 
     def test_requests_are_numbered(self):
         self.output.responses = ["n\n", "n\n"]
-        prompter = Prompter(self.input, self.output, timeout=1)
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
 
         with self._answer_when_reading():
             prompter.ask(self.request)
@@ -296,7 +654,7 @@ class PrompterTests(unittest.TestCase):
 
     def test_colored_prompt_still_escapes_untrusted_text(self):
         self.output.responses = ["n\n"]
-        prompter = Prompter(self.input, self.output, timeout=1)
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         prompter._color = True
         request = dict(self.request, why="approve\x1b[31m")
 
@@ -304,48 +662,62 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(request)
 
         prompt = self.output.getvalue()
-        self.assertIn(r"Reason     " + "\x1b[0m " + r"approve\x1b[31m" + "\n", prompt)
-        self.assertIn("\x1b[31m\u2717\x1b[0m denied", prompt)
+        self.assertIn(r"Reason     " + "\x1b[0m \x1b[36m" + r"approve\x1b[31m" + "\x1b[0m\n", prompt)
+        self.assertIn("#1 \x1b[31m\u2717\x1b[0m denied", prompt)
         self.assertNotIn("\x1b[1", prompt)
 
     def test_granted_run_is_shown_as_one_line(self):
-        request = dict(self.request, argv=["run\x1b[31m"])
-        Prompter(self.input, self.output, timeout=1).notify_granted(request)
+        request = dict(self.request, request_number=7, argv=["run\x1b[31m"])
+        Prompter(self.input, self.output, pin=_PIN, timeout=1).notify_granted(request)
 
         output = self.output.getvalue()
         self.assertRegex(
             output,
-            r"^  \d{2}:\d{2}:\d{2} auto-approved \(1h grant\) "
+            r"^  #7 \d{2}:\d{2}:\d{2} auto-approved \(1h grant\) "
             r"\[PORKBUN_KEY\]: 'run\\x1b\[31m'\n$",
         )
         self.assertNotIn("Decision", output)
 
+    def test_granted_run_lists_secret_and_explicit_environment_names(self):
+        request = dict(
+            self.request,
+            pass_env={"HOME": "/home/client", "API_REGION": "east"},
+        )
+        Prompter(self.input, self.output, pin=_PIN, timeout=1).notify_granted(request)
+
+        output = self.output.getvalue()
+        self.assertIn("[PORKBUN_KEY, HOME, API_REGION]", output)
+        self.assertNotIn("/home/client", output)
+        self.assertNotIn("east", output)
+
     def test_idle_closes_block_without_indent(self):
-        Prompter(self.input, self.output, timeout=1).idle()
+        Prompter(self.input, self.output, pin=_PIN, timeout=1).idle()
 
         self.assertRegex(
             self.output.getvalue(),
             r"^\u2500+\n\u2022 Waiting for requests\. Type \? for commands",
         )
 
-    def test_long_parent_is_cut_to_one_line(self):
+    def test_long_parent_is_shortened_to_two_lines(self):
         self.output.responses = ["n\n"]
         request = dict(self.request, parent_cmdline="bash -c " + "x" * 300)
-        prompter = Prompter(self.input, self.output, timeout=1)
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
 
         with self._answer_when_reading():
             prompter.ask(request)
 
-        line = next(
-            line for line in self.output.getvalue().splitlines() if "Parent" in line
-        )
-        self.assertLessEqual(len(line), 72)
-        self.assertTrue(line.endswith("\u2026"))
+        lines = self.output.getvalue().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("  Parent"))
+        self.assertLessEqual(len(lines[start]), 72)
+        self.assertLessEqual(len(lines[start + 1]), 72)
+        self.assertIn("...", lines[start] + lines[start + 1])
+        self.assertTrue(lines[start].startswith("  Parent"))
+        self.assertIn("x", lines[start + 1])
 
     def test_long_value_wraps_under_value_column(self):
         self.output.responses = ["n\n"]
         request = dict(self.request, why="w" * 100)
-        prompter = Prompter(self.input, self.output, timeout=1)
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
 
         with self._answer_when_reading():
             prompter.ask(request)
@@ -356,11 +728,64 @@ class PrompterTests(unittest.TestCase):
         self.assertTrue(all(len(line) <= 72 for line in lines))
 
     def test_status_is_one_escaped_line(self):
-        Prompter(self.input, self.output, timeout=1).status(
+        Prompter(self.input, self.output, pin=_PIN, timeout=1).status(
             "\u2713", "done\x1b[31m", "1;32"
         )
 
         self.assertEqual(self.output.getvalue(), "  \u2713 done\\x1b[31m\n")
+
+    def test_numbered_status_and_idle_start_with_request_number(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+        prompter.status("\u2713", "#12 command finished", "1;32")
+        prompter.idle(12)
+
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual(lines[0], "  #12 \u2713 command finished")
+        self.assertRegex(lines[2], r"^\u2022 Waiting for requests")
+        self.assertFalse(lines[2].startswith("#"))
+
+    def test_limited_rejections_coalesce_and_keep_pending_queue_small(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+        prompter._interaction_active = True
+
+        with patch("passbro.prompt._REJECTION_STATUS_SECONDS", 3600):
+            for request_number in range(1, 2001):
+                prompter.rejected(
+                    request_number,
+                    "command exceeds the 1000-character limit; move the command to a file",
+                )
+
+        self.assertLessEqual(len(prompter._pending_display), 50)
+        self.assertEqual(
+            sum(event[0] == "rejection_summary" for event in prompter._pending_display),
+            1,
+        )
+        prompter._interaction_active = False
+        prompter._flush_pending_display()
+
+        output = self.output.getvalue()
+        self.assertLessEqual(len(output.splitlines()), 60)
+        self.assertEqual(output.count("requests rejected (see log)"), 1)
+        self.assertIn(
+            "#2-#2000: 1999 requests rejected (see log)", output
+        )
+        self.assertEqual(output.count("Waiting for requests."), 1)
+        self.assertEqual(prompter._pending_display, [])
+
+    def test_pending_display_overflow_is_one_summary_line(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
+        prompter._interaction_active = True
+        for request_number in range(100):
+            prompter.status("•", f"#1 status {request_number}", "2")
+
+        self.assertEqual(len(prompter._pending_display), 50)
+        self.assertEqual(prompter._pending_display_overflow, 50)
+        prompter._interaction_active = False
+        prompter._flush_pending_display()
+
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual(len(lines), 51)
+        self.assertEqual(lines[-1], "  ! 50 more status lines - see log")
 
 
 if __name__ == "__main__":

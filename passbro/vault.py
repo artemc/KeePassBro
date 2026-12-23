@@ -19,6 +19,10 @@ class Ambiguous(LookupError):
 
 _STANDARD_FIELDS = ("password", "username", "url", "notes")
 
+# KeePass tag of an entry that is never given out for an hour.
+ONCE_TAG = "passbro-once"
+_TAG_PREFIX = "passbro"
+
 
 def _entry_path(entry):
     parts = entry.path
@@ -39,6 +43,11 @@ def _entry_fields(entry):
         if value is not None and "/" not in name
     )
     return fields
+
+
+def _entry_tags(entry):
+    """Return the tags of an entry, trimmed and in lower case."""
+    return {tag.strip().lower() for tag in entry.tags or () if tag.strip()}
 
 
 def _in_recyclebin(entry, database):
@@ -76,8 +85,22 @@ class Vault:
                 entries.append({"path": path, "fields": _entry_fields(entry)})
         return entries
 
-    def resolve(self, ref):
-        """Return a field value for a ``entry/path/field`` reference."""
+    def tag_summary(self):
+        """Return the number of ``passbro-once`` entries and misspelled tags."""
+        once = 0
+        unknown = set()
+        for entry in self._database.entries:
+            if _in_recyclebin(entry, self._database):
+                continue
+            tags = _entry_tags(entry)
+            once += ONCE_TAG in tags
+            unknown |= {
+                tag for tag in tags if tag.startswith(_TAG_PREFIX) and tag != ONCE_TAG
+            }
+        return once, sorted(unknown)
+
+    def _find(self, ref):
+        """Return the entry and the field name of a reference."""
         if not isinstance(ref, str) or "/" not in ref:
             raise NoSuchField("reference must include an entry path and field")
 
@@ -98,7 +121,16 @@ class Vault:
         if len(matches) > 1:
             raise Ambiguous("entry path is not unique")
 
-        entry = matches[0]
+        return matches[0], field
+
+    def asks_every_time(self, ref):
+        """Return True if the owner tagged the entry of ``ref`` ``passbro-once``."""
+        entry, _ = self._find(ref)
+        return ONCE_TAG in _entry_tags(entry)
+
+    def resolve(self, ref):
+        """Return a field value for a ``entry/path/field`` reference."""
+        entry, field = self._find(ref)
         if field in _STANDARD_FIELDS:
             value = getattr(entry, field)
         else:

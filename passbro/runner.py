@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import os
 import selectors
@@ -17,6 +17,8 @@ _READ_SIZE = 64 * 1024
 _TERM_GRACE_SECONDS = 5
 _KILL_GRACE_SECONDS = 1
 _SELECT_INTERVAL_SECONDS = 0.1
+# How long a descendant may hold the output after the command itself ended.
+_DRAIN_SECONDS = 1
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,8 @@ def run(
     limit: int,
     *,
     executable: str | os.PathLike[str] | None = None,
+    on_exit: Callable[[], None] | None = None,
+    stdin: BinaryIO | None = None,
 ) -> Result:
     """Run ``argv``, retaining at most ``limit`` bytes from each output stream.
 
@@ -102,6 +106,12 @@ def run(
     true if the direct child exits but a descendant keeps an output pipe open
     past the timeout. If a timed-out process does not exit after ``SIGKILL``,
     ``run`` waits for it without a time limit.
+
+    ``stdin`` is an open file for the command, by default ``/dev/null``.
+
+    With ``on_exit`` a descendant cannot delay the result: one second after
+    the command itself ended, ``on_exit`` is called once to stop what still
+    holds the output, and the output is closed after another second.
     """
     if not argv:
         raise ValueError("argv must contain a command")
@@ -143,7 +153,7 @@ def run(
     try:
         process = subprocess.Popen(
             argv,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin is None else stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=None if env is None else dict(env),
@@ -178,6 +188,12 @@ def run(
         command = os.fsdecode(os.fspath(argv[0]))
         return _error_result(127, f"passbro: command not found: {command}\n", limit)
     except PermissionError:
+        if cwd_arg is not None and not os.access(cwd_arg, os.X_OK):
+            return _error_result(
+                126,
+                f"passbro: permission denied accessing working directory: {cwd_display}\n",
+                limit,
+            )
         command = os.fsdecode(os.fspath(argv[0]))
         return _error_result(
             126,
@@ -198,6 +214,8 @@ def run(
         timed_out = False
         term_sent_at: float | None = None
         kill_sent_at: float | None = None
+        exited_at: float | None = None
+        drained_at: float | None = None
         started_at = time.monotonic()
         selector = selectors.DefaultSelector()
         streams = {
@@ -210,12 +228,16 @@ def run(
 
         while selector.get_map() or process.poll() is None:
             now = time.monotonic()
-            # Keep the timeout active while inherited pipe handles remain open,
-            # even if the direct child has already exited.
+            # Without on_exit keep the timeout active while inherited pipe
+            # handles remain open, even if the direct child has exited. With it
+            # the wait is short, and a finished command has not timed out.
             if (
                 not timed_out
                 and now - started_at >= timeout
-                and (process.poll() is None or selector.get_map())
+                and (
+                    process.poll() is None
+                    or (on_exit is None and selector.get_map())
+                )
             ):
                 timed_out = True
                 term_sent_at = now
@@ -236,6 +258,18 @@ def run(
             ):
                 for key in list(selector.get_map().values()):
                     _unregister_and_close(selector, key.fileobj)
+
+            if on_exit is not None and process.poll() is not None:
+                if exited_at is None:
+                    exited_at = now
+                elif drained_at is None and now - exited_at >= _DRAIN_SECONDS:
+                    on_exit()
+                    # What was written before that still has to be read.
+                    drained_at = time.monotonic()
+                elif drained_at is not None and now - drained_at >= _DRAIN_SECONDS:
+                    for key in list(selector.get_map().values()):
+                        _unregister_and_close(selector, key.fileobj)
+                    continue
 
             wait_for = _SELECT_INTERVAL_SECONDS
             if not timed_out:

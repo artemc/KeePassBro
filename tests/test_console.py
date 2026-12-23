@@ -39,12 +39,14 @@ class ConsoleTests(unittest.TestCase):
 
     def test_help_lists_every_command(self):
         self.console.handle("?")
-        for key in ("?", "g", "r", "l", "q"):
+        for key in ("?", "g", "r", "l", "u", "q"):
             self.assertIn(f"  {key}  ", self.output.getvalue())
 
     def test_unknown_command_points_to_help(self):
         self.console.handle("x")
-        self.assertIn("Unknown command: 'x'. Type ? for help.", self.output.getvalue())
+        self.assertEqual(
+            self.output.getvalue(), "Unknown command. Type ? for help.\n"
+        )
 
     def test_empty_line_is_ignored(self):
         self.console.handle("")
@@ -82,6 +84,9 @@ class ConsoleTests(unittest.TestCase):
         self._write_log(
             {"op": "ls", "ts": "2026-09-27T10:00:00-04:00"},
             {"decision": "deny", "exit": None, "granted": False, "argv": ["a"], "ts": "2026-09-27T10:01:00-04:00"},
+            {"decision": "deny", "exit": None, "granted": False, "argv": ["d"], "prompt_timeout": True, "ts": "2026-09-27T10:01:10-04:00"},
+            {"decision": "deny", "exit": None, "granted": False, "argv": ["e"], "bad_pin": True, "ts": "2026-09-27T10:01:20-04:00"},
+            {"decision": "deny", "exit": None, "granted": True, "argv": ["f"], "locked": True, "ts": "2026-09-27T10:01:30-04:00"},
             {"decision": "once", "exit": None, "granted": False, "argv": ["b"], "ts": "2026-09-27T10:02:00-04:00"},
             {"decision": "once", "exit": 0, "granted": False, "argv": ["b"], "ts": "2026-09-27T10:02:01-04:00"},
             {"decision": "hour", "exit": 3, "granted": True, "argv": ["c\x1b"], "ts": "2026-09-27T10:03:00-04:00"},
@@ -90,10 +95,14 @@ class ConsoleTests(unittest.TestCase):
         self.console.handle("l")
 
         lines = self.output.getvalue().splitlines()
-        self.assertEqual(lines[0], "Last 3 decisions:")
-        self.assertEqual(lines[1], "  09-27 10:01  denied  a")
-        self.assertEqual(lines[2], "  09-27 10:02  once    b")
-        self.assertEqual(lines[3], "  09-27 10:03  auto    'c\\x1b'")
+        self.assertEqual(lines[0], "> l")
+        self.assertEqual(lines[1], "Last 6 decisions:")
+        self.assertEqual(lines[2], "  09-27 10:01  denied    a")
+        self.assertEqual(lines[3], "  09-27 10:01  no answer d")
+        self.assertEqual(lines[4], "  09-27 10:01  bad PIN   e")
+        self.assertEqual(lines[5], "  09-27 10:01  locked    f")
+        self.assertEqual(lines[6], "  09-27 10:02  once      b")
+        self.assertEqual(lines[7], "  09-27 10:03  auto      'c\\x1b'")
 
     def test_recent_without_log(self):
         self.console.handle("l")

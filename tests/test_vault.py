@@ -25,6 +25,24 @@ class VaultTests(unittest.TestCase):
         database.save()
         cls.vault = Vault.open(cls.path, cls.password)
 
+    def test_tag_marks_an_entry_for_every_field(self):
+        path = Path(self._tempdir.name) / "tagged.kdbx"
+        shutil.copy(self.path, path)
+        database = PyKeePass(str(path), password=self.password)
+        for title, tags in (
+            ("api-key", ["prod", " PassBro-Once "]),
+            ("admin", ["passbro-onse"]),
+        ):
+            next(e for e in database.entries if e.title == title).tags = tags
+        database.save()
+        vault = Vault.open(path, self.password)
+        self.assertTrue(vault.asks_every_time("porkbun/api-key/password"))
+        self.assertTrue(vault.asks_every_time("porkbun/api-key/api-secret"))
+        self.assertFalse(vault.asks_every_time("router/admin/password"))
+        self.assertEqual(vault.tag_summary(), (1, ["passbro-onse"]))
+        self.assertFalse(self.vault.asks_every_time("porkbun/api-key/password"))
+        self.assertEqual(self.vault.tag_summary(), (0, []))
+
     def test_list_returns_paths_and_field_names_without_values(self):
         entries = self.vault.list()
 
