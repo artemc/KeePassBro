@@ -141,7 +141,7 @@ class RootRequestTests(_RootCase):
         with open(os.devnull, "w") as output:
             text = Prompter(input=None, output=output)._render(request)
         self.assertIn("RUNS AS ROOT", text)
-        self.assertNotIn("h 1 hour", text)
+        self.assertNotIn("h allow for 1 hour", text)
         self.assertNotIn("Script", text)
         self._run("sh", "-c", "true")
         with open(os.devnull, "w") as output:

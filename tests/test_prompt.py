@@ -472,7 +472,7 @@ class PrompterTests(unittest.TestCase):
         visible = "\n".join(rows[-24:])
         self.assertIn("Command", visible)
         self.assertIn("300 chars", visible)
-        self.assertIn("n deny    y once    h 1 hour    v details", visible)
+        self.assertIn("n deny    y allow once    h allow for 1 hour    v details", visible)
         self.assertLessEqual(max(_columns(row) for row in rows), 60)
 
     def test_urgent_status_survives_a_full_queue(self):
@@ -494,7 +494,7 @@ class PrompterTests(unittest.TestCase):
                 output = prompter._render(request)
                 details = prompter._render_details(request)
                 self.assertEqual("tagged keepassbro-once, 1 hour is not offered: TOKEN" in " ".join(details.split()), tagged)
-                self.assertEqual("h 1 hour" in output, not tagged)
+                self.assertEqual("h allow for 1 hour" in output, not tagged)
                 self.assertNotIn("not identified", output)
 
     def test_wide_text_wraps_every_field_under_its_label_column(self):
@@ -538,8 +538,8 @@ class PrompterTests(unittest.TestCase):
             self.assertEqual(prompter._width(), 40)
 
         choices = [line.strip() for line in rendered.splitlines()]
-        self.assertIn("n deny    y once    h 1 hour", choices)
-        self.assertIn("v details", choices)
+        self.assertIn("n deny    y allow once", choices)
+        self.assertIn("h allow for 1 hour    v details", choices)
         self.assertLessEqual(max(_columns(line) for line in rendered.splitlines()), 40)
 
     def test_lone_surrogate_is_escaped_for_terminal(self):
@@ -703,7 +703,7 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(request)
 
         prompt = self.output.getvalue()
-        self.assertIn(r"Reason     " + "\x1b[0m \x1b[36m" + r"approve\x1b[31m" + "\x1b[0m\n", prompt)
+        self.assertIn(r"Reason     " + "\x1b[0m " + r"approve\x1b[31m" + "\n", prompt)
         self.assertIn("#1 \x1b[31m\u2717\x1b[0m denied", prompt)
         self.assertNotIn("\x1b[1", prompt)
 

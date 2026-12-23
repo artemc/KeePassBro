@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import errno
 import os
+import re
 import select
 import termios
 import threading
@@ -13,7 +14,7 @@ GREEN = "32"
 YELLOW = "33"
 CYAN = "36"
 SOFT_YELLOW = "38;5;179"
-HEADER = "36"
+BOLD = "1"
 
 
 def use_color(stream):
@@ -30,6 +31,22 @@ def paint(text, code, enabled):
     if not enabled:
         return text
     return f"\x1b[{code}m{text}\x1b[0m"
+
+
+def paint_keys(text, keys, enabled, base=None):
+    """Show the keys to press inside a fixed phrase in the color of a choice.
+
+    ``keys`` are matched as whole words. ``base`` is the color of the rest.
+    Not for text from a request: its words must not look like keys.
+    """
+    if not enabled:
+        return text
+    names = "|".join(re.escape(key) for key in keys)
+    parts = re.split(rf"(?<![^\s(])({names})(?=[\s.,:]|$)", text)
+    return "".join(
+        paint(part, CYAN, True) if index % 2 else paint(part, base, True) if base and part else part
+        for index, part in enumerate(parts)
+    )
 
 
 def status_line(mark, text, code, enabled):

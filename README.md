@@ -109,7 +109,7 @@ PIN. Such a process can:
   password into that terminal: open a new one;
 - press keys in the owner's place. A choice can only be lowered: `h` is refused
   after `y`, and `y` or `n` on the PIN line replaces an `h` that you did not
-  press. Before you type the PIN, read what it allows, `once` or `1 HOUR`, and
+  press. Before you type the PIN, read what it allows, `allow once` or `allow for 1 HOUR`, and
   check the outcome line after it; `r` revokes hour grants;
 - end your question by typing `n`, so that its next request takes the place on
   the screen. A question shown within 3 seconds of the previous one says that it

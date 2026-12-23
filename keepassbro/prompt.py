@@ -14,10 +14,11 @@ import time
 import unicodedata
 
 from keepassbro import term
-from keepassbro.term import CYAN as _CYAN, DIM as _DIM
-from keepassbro.term import GREEN as _GREEN, HEADER as _HEADER, RED as _RED
+from keepassbro.term import BOLD as _BOLD, CYAN as _CYAN, DIM as _DIM
+from keepassbro.term import GREEN as _GREEN, RED as _RED
 from keepassbro.term import SOFT_YELLOW as _SOFT_YELLOW
-from keepassbro.term import YELLOW as _YELLOW, hidden_input, paint, status_line
+from keepassbro.term import YELLOW as _YELLOW, hidden_input, paint, paint_keys
+from keepassbro.term import status_line
 from keepassbro.term import set_title, use_color
 
 
@@ -45,9 +46,11 @@ IDLE_TITLE = "KeePassBro"
 QUESTION_TITLES = ("[?] KeePassBro", "[ ] KeePassBro")
 _BLINK_SECONDS = 1
 IDLE_TEXT = "Waiting for requests. Type ? for commands, Ctrl+C to stop."
+IDLE_KEYS = ("?", "Ctrl+C")
+LOCKED_TEXT = "locked after wrong PINs - type u to unlock"
 _PIN_PROMPTS = {
     "once": "PIN to allow once (n: deny): ",
-    "hour": "PIN to allow 1 HOUR (n: deny): ",
+    "hour": "PIN to allow for 1 HOUR (n: deny): ",
 }
 # After a wrong key, typing is ignored until Enter or a pause this long, so
 # that the rest of a word or an escape sequence is not taken for a choice.
@@ -59,8 +62,8 @@ MAX_SCRIPT_ROWS = 400
 MAX_VIEW_EXTENSIONS = 3
 DECISION_TEXT = "  > "
 
-_CHOICES = (("n", "deny"), ("y", "once"))
-_HOUR_CHOICE = ("h", "1 hour")
+_CHOICES = (("n", "deny"), ("y", "allow once"))
+_HOUR_CHOICE = ("h", "allow for 1 hour")
 _VIEW_CHOICE = ("v", "details")
 
 _OUTCOMES = {
@@ -327,8 +330,12 @@ class Prompter:
                                 continue
                         line = "\n"
                         if problem:
-                            line += f"  {self._paint(problem, _YELLOW)}\n"
-                        line += DECISION_TEXT if choice is None else f"  {_PIN_PROMPTS[choice]}"
+                            shown = paint_keys(problem, ("h", "y"), self._color, _YELLOW)
+                            line += f"  {shown}\n"
+                        if choice is None:
+                            line += DECISION_TEXT
+                        else:
+                            line += f"  {self._pin_prompt(choice)}"
                         self._write_answer(line)
                 finally:
                     with self._display_lock:
@@ -340,6 +347,9 @@ class Prompter:
                         self._last_question_ended_at = time.monotonic()
                         self._interaction_active = False
                         self._flush_pending_display()
+
+    def _pin_prompt(self, choice):
+        return paint_keys(_PIN_PROMPTS[choice], ("n",), self._color)
 
     def _write_answer(self, text):
         with self._display_lock:
@@ -372,7 +382,7 @@ class Prompter:
     def _write_locked_notice(self):
         line = status_line(
             "!",
-            "Locked after wrong PINs. Type u to unlock.",
+            paint_keys("Locked after wrong PINs. Type u to unlock.", ("u",), self._color),
             _RED,
             self._color,
         )
@@ -621,6 +631,10 @@ class Prompter:
             _, symbol, text, code = event
             if text.startswith("#") and " " in text:
                 request_number, detail = text.split(" ", 1)
+                if detail.endswith(LOCKED_TEXT):
+                    detail = detail.removesuffix(LOCKED_TEXT) + paint_keys(
+                        LOCKED_TEXT, ("u",), self._color
+                    )
                 line = status_line(symbol, detail, code, self._color)
                 self.output.write(f"  {request_number} {line}\n")
             else:
@@ -651,7 +665,9 @@ class Prompter:
         if self._last_display_was_idle:
             return
         self.output.write(self._paint("\u2500" * self._width(), _DIM) + "\n")
-        idle_line = status_line("\u2022", IDLE_TEXT, _CYAN, self._color)
+        idle_line = status_line(
+            "\u2022", paint_keys(IDLE_TEXT, IDLE_KEYS, self._color), _CYAN, self._color
+        )
         self.output.write(idle_line + "\n")
         self.output.flush()
         self._last_display_was_idle = True
@@ -832,7 +848,7 @@ class Prompter:
             rows += [("|" if not number else ":", chunk) for number, chunk in enumerate(chunks)]
             complete += 1
         output = [""]
-        output.append(self._paint(f"  Script text, {len(lines)} lines:", _HEADER))
+        output.append(self._paint(f"  Script text, {len(lines)} lines:", _BOLD))
         output += [f"  {self._paint(mark, _DIM)} {chunk}" for mark, chunk in rows]
         if complete < len(lines):
             output.append(
@@ -990,7 +1006,7 @@ class Prompter:
             self._main_lines(request),
             [
                 *self._env_lines(self._unusual_env(request), _YELLOW),
-                self._context_field("Reason", request["why"], _CYAN, rows=4),
+                self._context_field("Reason", request["why"], rows=4),
             ],
         ]
         rows = "\n".join([*header, *blocks[0], *blocks[1], *answer]).count("\n") + 3
@@ -1019,15 +1035,17 @@ class Prompter:
                     + "..."
                     + self._tail_columns(place, tail)
                 )
-            place = f" [{place}]"
-        title = f"  {agent}{place} {action}"
+            title = f"  {agent} [{place}] {action}"
+            # The project is what the owner looks for first.
+            painted = f"  {agent} [{self._paint(place, _BOLD)}] {action}"
+        else:
+            title = painted = f"  {agent} {action}"
         stamp = datetime.now().strftime("%H:%M")
         label = f"Request #{request.get('request_number', self._count)}  {stamp}"
         gap = width - self._display_width(title) - len(label)
-        title = self._paint(title, _HEADER)
         if gap >= 2:
-            return [title + " " * gap + self._paint(label, _DIM)]
-        return [title, " " * (width - len(label)) + self._paint(label, _DIM)]
+            return [painted + " " * gap + self._paint(label, _DIM)]
+        return [painted, " " * (width - len(label)) + self._paint(label, _DIM)]
 
     def _main_lines(self, request):
         """Secrets, command and what is unusual about them."""

@@ -27,7 +27,7 @@ from keepassbro import runner as runner_module
 from keepassbro.grants import Grants
 from keepassbro.leftovers import RUN_ID_NAME, stop_marked
 from keepassbro.mask import MIN_SECRET_LENGTH, longest_match, mask, mask_found
-from keepassbro.prompt import Prompter
+from keepassbro.prompt import LOCKED_TEXT, Prompter
 from keepassbro.protocol import MAX_COMMAND_CHARS, MAX_COMMAND_LINES
 from keepassbro.protocol import MAX_PASS_ENV_COUNT, MAX_PASS_ENV_VALUE_CHARS
 from keepassbro.protocol import MAX_ENV_NAME_CHARS
@@ -399,7 +399,7 @@ class Broker:
         )
         self.prompter.rejected(
             prompt_request["request_number"],
-            "locked after wrong PINs - type u to unlock",
+            LOCKED_TEXT,
         )
         return _error("denied", "request denied")
 

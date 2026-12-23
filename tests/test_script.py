@@ -502,7 +502,7 @@ class ScriptQuestionTests(_Directory):
         self._ask(self._request("echo x\n", hour_allowed=False), "n")
         self.assertIn("may run other code - 1 hour", self.owner.screen)
         self.assertIn("h is not available here.\n  > ", self.owner.screen)
-        self.assertNotIn("h 1 hour", self.owner.screen)
+        self.assertNotIn("h allow for 1 hour", self.owner.screen)
 
     def test_refused_hour_says_nothing_about_the_pin(self):
         request = self._request(hour_allowed=False)

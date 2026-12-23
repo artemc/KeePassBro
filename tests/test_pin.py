@@ -116,7 +116,7 @@ class PinPromptTests(unittest.TestCase):
         self.assertEqual(self._ask("y", _PIN + "\n"), "once")
         self.terminal.wait("y\r\n  PIN to allow once")
         self.assertEqual(self._ask("h", _PIN + "\n"), "hour")
-        self.terminal.wait("h\r\n  PIN to allow 1 HOUR")
+        self.terminal.wait("h\r\n  PIN to allow for 1 HOUR")
         self.assertEqual(self._ask("n"), "deny")
         self.assertEqual(self._ask("y", "n\n"), "deny")
 
@@ -136,7 +136,7 @@ class PinPromptTests(unittest.TestCase):
         self.assertEqual(self._ask("Y", _PIN + "\n"), "once")
         self.terminal.wait("Y\r\n  PIN to allow once")
         self.assertEqual(self._ask("H", "N\n"), "deny")
-        self.terminal.wait("H\r\n  PIN to allow 1 HOUR")
+        self.terminal.wait("H\r\n  PIN to allow for 1 HOUR")
 
     def test_pin_in_another_layout_is_not_an_attempt(self):
         typed = "\u0444\u044b\u0432\u0430\u043f\n"

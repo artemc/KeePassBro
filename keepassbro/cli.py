@@ -195,7 +195,7 @@ def _choose_pin():
         left = _PIN_ATTEMPTS - attempt
         retry = f" ({left} attempts left)" if left else ""
         first = _read_hidden_line(
-            f"PIN ({PIN_MIN_LENGTH}-{PIN_MAX_LENGTH} characters, no spaces): "
+            f"Choose a PIN ({PIN_MIN_LENGTH}-{PIN_MAX_LENGTH} characters, no spaces): "
         )
         if not valid_pin(first):
             first = None
@@ -220,6 +220,7 @@ def _choose_pin():
                 "\u2713",
                 "PIN set. To allow, press y or h, then type the PIN.",
                 term.GREEN,
+                keys=("y", "h"),
             )
             return pin
         _status("\u2717", f"PINs do not match{retry}", term.RED)
@@ -253,8 +254,10 @@ def _password_checker(database):
     return verify_password
 
 
-def _status(mark, text, code):
+def _status(mark, text, code, keys=()):
     color = term.use_color(sys.stderr)
+    if keys:
+        text = term.paint_keys(text, keys, color)
     print(term.status_line(mark, text, code, color), file=sys.stderr, flush=True)
 
 
@@ -387,7 +390,7 @@ def _agent_child(database_path, scrub=False):
     from keepassbro.broker import default_log_path, serve
     from keepassbro.console import Console
     from keepassbro.grants import Grants
-    from keepassbro.prompt import IDLE_TEXT, IDLE_TITLE, Prompter
+    from keepassbro.prompt import IDLE_KEYS, IDLE_TEXT, IDLE_TITLE, Prompter
     from keepassbro.vault import ONCE_TAG
 
     path = Path(database_path).expanduser()
@@ -450,6 +453,7 @@ def _agent_child(database_path, scrub=False):
             "\u2022",
             IDLE_TEXT,
             term.CYAN,
+            keys=IDLE_KEYS,
         )
         Console(
             prompter,

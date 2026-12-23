@@ -81,7 +81,11 @@ class Console:
         command = self._commands.get(line)
         if command is None:
             # Never show the line: it may be a PIN typed after a timeout.
-            self._say(self._paint("Unknown command. Type ? for help.", term.YELLOW))
+            self._say(
+                term.paint_keys(
+                    "Unknown command. Type ? for help.", ("?",), self._color, term.YELLOW
+                )
+            )
             return
         self._say(term.status_line(">", line, term.CYAN, self._color))
         command()
@@ -95,7 +99,7 @@ class Console:
     def help(self):
         self._say("Commands (type a letter, then Enter):")
         for key, text in _HELP:
-            self._say(f"  {key}  {text}")
+            self._say(f"  {self._paint(key, term.CYAN)}  {text}")
 
     def show_grants(self):
         active = self.grants.active()
@@ -110,7 +114,7 @@ class Console:
                 f"{self._safe(shlex.join(argv))}"
             )
             self._say(
-                f"     {self._paint(', '.join(sorted(self._safe(f) for f in fields)), term.CYAN)}"
+                f"     {self._paint(', '.join(sorted(self._safe(f) for f in fields)), term.SOFT_YELLOW)}"
             )
 
     def revoke(self):
