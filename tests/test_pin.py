@@ -259,7 +259,7 @@ class PinPromptTests(unittest.TestCase):
         for expected in (False, False, True):
             self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "cccc\n"), "bad_pin")
             self.assertEqual(self.prompter.locked, expected)
-        self.terminal.wait("Approvals locked after wrong PINs")
+        self.terminal.wait("Locked after wrong PINs")
         self.assertEqual(self.prompter.ask(_REQUEST), "locked")
         self.assertEqual(self.terminal.screen.count(DECISION_TEXT), 3)
 
@@ -592,7 +592,7 @@ class LockedBrokerTests(unittest.TestCase):
 
         self._type_password(_PASSWORD)
         self.assertFalse(self.prompter.locked)
-        self.assertIn("Approvals unlocked.", self.output.getvalue())
+        self.assertIn("Unlocked.", self.output.getvalue())
         self.assertEqual(self._run("y" + _PIN)["decision"], "once")
         events = [record.get("event") for record in self._records()]
         self.assertEqual(events.count("unlock_failed"), 1)
@@ -610,7 +610,7 @@ class LockedBrokerTests(unittest.TestCase):
 
     def test_unlock_without_a_lock_asks_nothing(self):
         self._console().handle("u")
-        self.assertEqual(self.output.getvalue(), "> u\nApprovals are not locked.\n")
+        self.assertEqual(self.output.getvalue(), "> u\nNot locked.\n")
 
     def test_long_master_password_is_read_whole(self):
         password = "p" * 300
@@ -648,7 +648,7 @@ class ChoosePinTests(unittest.TestCase):
     def test_three_failures_stop_the_agent(self):
         error, _output = self._choose("abc", "abc", "abc")
         self.assertIsInstance(error, RuntimeError)
-        self.assertEqual(str(error), "approval PIN not set")
+        self.assertEqual(str(error), "PIN not set")
 
 if __name__ == "__main__":
     unittest.main()

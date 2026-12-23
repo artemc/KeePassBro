@@ -16,7 +16,7 @@ _HELP = (
     ("g", "list active 1-hour grants"),
     ("r", "revoke all grants"),
     ("l", f"show the last {_RECENT} decisions"),
-    ("u", "unlock approvals after wrong PINs (asks the master password)"),
+    ("u", "unlock after wrong PINs (asks the master password)"),
     ("q", "stop keepassbro agent"),
 )
 _DECISIONS = {
@@ -143,7 +143,7 @@ class Console:
 
     def unlock(self):
         if not self.prompter.locked:
-            self._say(self._paint("Approvals are not locked.", term.DIM))
+            self._say(self._paint("Not locked.", term.DIM))
             return
         if self.verify_password is None:
             self._status("\u2717", "Unlock is unavailable.", term.RED)
@@ -153,7 +153,7 @@ class Console:
         )
         if password is None:
             self._status(
-                "\u2717", "No password entered - approvals stay locked.", term.RED
+                "\u2717", "No password entered - still locked.", term.RED
             )
             return
         try:
@@ -166,17 +166,17 @@ class Console:
             self._audit(event="unlock_failed")
             self._status(
                 "\u2717",
-                "Master password could not be checked - approvals stay locked.",
+                "Master password could not be checked - still locked.",
                 term.RED,
             )
         elif correct:
             self.prompter.unlock()
             self._audit(event="unlock")
-            self._status("\u2713", "Approvals unlocked.", term.GREEN)
+            self._status("\u2713", "Unlocked.", term.GREEN)
         else:
             self._audit(event="unlock_failed")
             self._status(
-                "\u2717", "Wrong master password - approvals stay locked.", term.RED
+                "\u2717", "Wrong master password - still locked.", term.RED
             )
 
     def _status(self, mark, text, code):

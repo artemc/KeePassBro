@@ -47,7 +47,7 @@ class AgentInputTests(AgentTerminalCase):
             self._answer(request + 1, "yzzzz\nzzzz\nzzzz\n")
             self._finish(thread)
             self.assertEqual(response[0]["error"], "denied")
-        self.terminal.wait("Approvals locked after wrong PINs")
+        self.terminal.wait("Locked after wrong PINs")
         original = self.database.read_bytes()
         self.database.unlink()
         make(self.database, "agent-password")
@@ -57,7 +57,7 @@ class AgentInputTests(AgentTerminalCase):
         self.terminal.wait(prompt, 2)
         time.sleep(0.05)
         self.terminal.type("agent-password\n")
-        self.terminal.wait("Wrong master password - approvals stay locked.")
+        self.terminal.wait("Wrong master password - still locked.")
         self.assertNotEqual(self.database.read_bytes(), original)
 
         # A line typed before the password question is not taken for an answer.
@@ -65,7 +65,7 @@ class AgentInputTests(AgentTerminalCase):
         self.terminal.wait(prompt, 3)
         time.sleep(0.05)
         self.terminal.type(PASSWORD + "\n")
-        self.terminal.wait("Approvals unlocked.")
+        self.terminal.wait("Unlocked.")
         self.assertEqual(self.terminal.screen.count("Wrong master password"), 1)
         self.assertNotIn("early-line", self.terminal.screen)
         self.assertNotIn("agent-password", self.terminal.screen)
@@ -93,7 +93,7 @@ class AgentInputTests(AgentTerminalCase):
         self.terminal.wait("Unlocking database...")
         self.assertFalse(self.terminal.echo())
         self.terminal.type("too-early\n")
-        for marker in ("Approval PIN (", "Repeat the PIN: "):
+        for marker in ("PIN (", "Repeat the PIN: "):
             self.terminal.wait(marker)
             self.assertFalse(self.terminal.echo())
             self.terminal.type(PIN + "\n")

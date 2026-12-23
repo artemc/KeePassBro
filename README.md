@@ -10,16 +10,22 @@ its context.
 
 ## Solution
 
-The agent asks for a secret; the owner approves the request in their own
+The agent asks for a secret; the owner allows the request in their own
 terminal. The secret is injected into the environment of the launched command
 only, and never shows up in the agent's output.
 
-![screenshot](docs/screenshot.png)
+You start the broker, unlock the database and choose a PIN:
+
+![The broker starts, unlocks the database, sets a PIN and waits for requests](docs/start.png)
+
+An agent asks to use a secret, you decide, the command runs:
+
+![A request from Claude is allowed once and the command finishes](docs/request.png)
 
 ## How it works
 
 - `keepassbro agent` runs in the owner's terminal, unlocks the KeePass database,
-  asks the owner to choose an approval PIN for this run and listens on a Unix
+  asks the owner to choose a PIN for this run and listens on a Unix
   socket.
 - `keepassbro run` (called by the agent) sends the command, the reason and the
   requested entries; the broker shows a confirmation prompt.
@@ -30,7 +36,7 @@ only, and never shows up in the agent's output.
   in non-Latin letters is not counted as a wrong one.
 - Each question rings the terminal bell. The terminal decides what that does: a
   sound, a system notification or nothing, and the sound itself is chosen in its
-  settings. This also works over SSH. A command approved for an hour runs
+  settings. This also works over SSH. A command allowed for an hour runs
   without a bell.
 - While a question waits, the window or tab title blinks between `[?] KeePassBro`
   and `[ ] KeePassBro`. Otherwise it is `KeePassBro`, and the previous title comes
@@ -40,7 +46,7 @@ only, and never shows up in the agent's output.
   directory. This is a hint, not a check: a program running as you can fake it.
 - Below it is only what the decision needs: the secret, the command and
   the reason. Anything unusual is added in color: `RUNS AS ROOT`, a script that
-  changed since the last approval, a program the agent can replace, variables
+  changed since it was last allowed, a program the agent can replace, variables
   passed with `--env` (except your own `HOME`).
 - `v` shows the rest and asks again; it needs no PIN: the parent process, the
   directory, the program, all variables and, if the command runs a script file,
@@ -48,7 +54,7 @@ only, and never shows up in the agent's output.
   the broker can identify (`sh -c`, `python3 -m`), or the interpreter may load
   more code (a virtual environment, `perl -M`, `HOME` passed to Python without
   `-s`), `h` is not offered.
-- On approval the broker runs the command with secrets in its environment and
+- Once allowed, the broker runs the command with secrets in its environment and
   masks secret values in its output as `[hidden:NAME]`, where `NAME` is the
   variable of the secret.
 - Every decision and every `keepassbro ls` is written to an audit log
@@ -58,18 +64,18 @@ only, and never shows up in the agent's output.
 
 keepassbro keeps secrets out of the agent's context: out of the chat, the model
 provider's servers, agent logs and plaintext files. Secrets live only in the
-encrypted KeePass database and in the memory of the broker and the approved
+encrypted KeePass database and in the memory of the broker and the allowed
 command.
 
 It does not protect against a malicious or compromised agent:
 
-- An approved command has the secret. It can send it anywhere, write it to a
+- An allowed command has the secret. It can send it anywhere, write it to a
   file, or print it in a changed form (reversed, split) that masking does not
-  catch. Read the command before approving.
+  catch. Read the command before allowing it.
 - Masking is best effort: exact values of 4+ characters, and base64, hex, URL
   and JSON forms of values of 8+ characters. Other forms, for example a reversed
   value, `hexdump -C` or `od` with addresses, are not recognized.
-- An `h` grant approves the same command for an hour without asking. It is bound
+- An `h` grant allows the same command for an hour without asking. It is bound
   to the content of the script file, so a changed script is asked again, but not
   to the files that the script loads itself or that the interpreter takes from
   the script's directory (Python loads `traceback.py` from there on an error),
@@ -82,7 +88,7 @@ It does not protect against a malicious or compromised agent:
   that fork and exit at once.
 - The script is checked again right before the start; a change in the instant
   between that check and the start is not noticed.
-- Any process of the same Unix user can send requests. Approving one needs the
+- Any process of the same Unix user can send requests. Allowing one needs the
   PIN, so typing into the owner's terminal (`tmux send-keys` and the like) is
   not enough. If the system allows ptrace, such a process may also read the
   broker's memory.
@@ -111,7 +117,7 @@ PIN. Such a process can:
   request number and the command;
 - guess: up to 8 wrong PINs are possible between two correct ones. Choose a
   PIN longer than 4 digits, better with letters;
-- lock approvals by typing wrong PINs. This only blocks requests.
+- lock the broker by typing wrong PINs. This only blocks requests.
 
 Closing these needs the broker to run as a separate Unix user, in a terminal the
 agent does not control.
@@ -139,7 +145,7 @@ keepassbro agent --db ~/secrets.kdbx
 The broker asks for the master password, then twice for a new PIN: 4-32
 printable ASCII characters without spaces. The PIN is kept only in memory, as a
 salted hash. After three wrong PINs a request is denied. Nine wrong PINs
-with no correct PIN between them (three such requests in a row) lock approvals,
+with no correct PIN between them (three such requests in a row) lock the broker,
 hour grants included. Type `u` and the master password to unlock; `?` lists the
 other commands. The database is read once, at startup: `u` takes the password
 that was valid then, and later changes to the file need a restart.
@@ -168,8 +174,8 @@ stderr:
 | 69 | the broker is not running or is stopping | ask the owner to start it |
 | 1 | the output could not be written | |
 | 70 | internal error, or the connection was lost because the broker stopped | check whether the command ran |
-| 75 | not run: no answer in time, too many requests, a file changed after approval, or the hour grant ended | may ask again |
-| 77 | the owner denied it, or approvals are locked | do not repeat |
+| 75 | not run: no answer in time, too many requests, a file changed after it was allowed, or the hour grant ended | may ask again |
+| 77 | the owner denied it, or the broker is locked | do not repeat |
 | 124 | the command ran longer than `--timeout` | |
 | 126 | with `--root`: the command could not be started | |
 | 127 | the command was not found | |
@@ -205,7 +211,7 @@ entries have this one.
 
 ### Hiding secrets outside `keepassbro run`
 
-An approved command can write a secret to a file or a log, and the agent may
+An allowed command can write a secret to a file or a log, and the agent may
 read it there later. If the broker is started with `keepassbro agent --db FILE
 --scrub`, `keepassbro scrub` copies stdin to stdout and hides the secrets that
 this broker has given to commands. On any problem it writes nothing and its exit
@@ -261,7 +267,7 @@ Names that make programs load other code or trust other servers (`LD_*`,
 
 ### Commands as root
 
-`--root` runs the command as root through `sudo -n`, so the owner approves each
+`--root` runs the command as root through `sudo -n`, so the owner allows each
 administrative step instead of giving the agent `sudo` without a password. `-e`
 and `--env-file` are optional then:
 
@@ -274,7 +280,7 @@ gets `HOME=/root` and no `TMPDIR`. It runs in its own systemd scope: when it
 ends, everything still in the scope is stopped, so start a service with
 `systemctl`, not with `&`. This needs `sudo` without a password for the user of
 the broker, and systemd with cgroup v2. The script and the program are compared
-with what you approved right before the start, but not after that: a process of
+with what you allowed right before the start, but not after that: a process of
 the same user that waits for this moment can replace the script reliably. If
 sudo is set to record input (`log_input`), it records the secrets. As long as
 the agent runs as that same user, it can also call `sudo` itself: `--root` alone

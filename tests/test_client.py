@@ -228,12 +228,12 @@ class ClientTests(unittest.TestCase):
                     first.start()
                     first_deadline = time.monotonic() + 2
                     while (
-                        output.getvalue().count("Query #1  ") < 1
+                        output.getvalue().count("Request #1  ") < 1
                         and time.monotonic() < first_deadline
                     ):
                         time.sleep(0.01)
                     self.assertGreaterEqual(
-                        output.getvalue().count("Query #1  "), 1
+                        output.getvalue().count("Request #1  "), 1
                     )
 
                     second = threading.Thread(target=send_request, args=("second",))

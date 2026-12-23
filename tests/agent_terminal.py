@@ -129,7 +129,7 @@ class AgentTerminalCase(unittest.TestCase):
     def _type_credentials(self):
         for marker, answer in (
             ("KeePass master password: ", PASSWORD),
-            ("Approval PIN (", PIN),
+            ("PIN (", PIN),
             ("Repeat the PIN: ", PIN),
         ):
             self.terminal.wait(marker)

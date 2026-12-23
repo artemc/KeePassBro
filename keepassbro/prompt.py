@@ -372,7 +372,7 @@ class Prompter:
     def _write_locked_notice(self):
         line = status_line(
             "!",
-            "Approvals locked after wrong PINs. Type u to unlock.",
+            "Locked after wrong PINs. Type u to unlock.",
             _RED,
             self._color,
         )
@@ -407,7 +407,7 @@ class Prompter:
             for name in (*request["env"], *request.get("pass_env", {}))
         )
         argv = self._safe_text(shlex.join(request["argv"]))
-        line = f"#{request_number} {stamp} auto-approved (1h grant) [{names}]: {argv}"
+        line = f"#{request_number} {stamp} auto-allowed (1h grant) [{names}]: {argv}"
         self._submit_display(("grant", line))
 
     def status(self, symbol, text, code, urgent=False):
@@ -787,7 +787,7 @@ class Prompter:
         known = request.get("code_known", request.get("hour_allowed", True))
         flags = []
         if script is not None and request.get("script_changed"):
-            flags.append("CHANGED since last approval")
+            flags.append("CHANGED since last allowed")
         if not known:
             what = "not identified or too large" if script is None else "may run other code"
             flags.append(what + no_hour)
@@ -1022,12 +1022,12 @@ class Prompter:
             place = f" [{place}]"
         title = f"  {agent}{place} {action}"
         stamp = datetime.now().strftime("%H:%M")
-        query = f"Query #{request.get('request_number', self._count)}  {stamp}"
-        gap = width - self._display_width(title) - len(query)
+        label = f"Request #{request.get('request_number', self._count)}  {stamp}"
+        gap = width - self._display_width(title) - len(label)
         title = self._paint(title, _HEADER)
         if gap >= 2:
-            return [title + " " * gap + self._paint(query, _DIM)]
-        return [title, " " * (width - len(query)) + self._paint(query, _DIM)]
+            return [title + " " * gap + self._paint(label, _DIM)]
+        return [title, " " * (width - len(label)) + self._paint(label, _DIM)]
 
     def _main_lines(self, request):
         """Secrets, command and what is unusual about them."""

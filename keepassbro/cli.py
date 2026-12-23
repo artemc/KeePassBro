@@ -83,13 +83,13 @@ def _parser():
 
     run = commands.add_parser(
         "run",
-        help="run a command with secrets after the owner approves it",
+        help="run a command with secrets after the owner allows it",
         usage=(
             "keepassbro run --why WHY [-e NAME=ENTRY/PATH/FIELD] [--env-file FILE] "
             "[--env NAME] [--root] [--timeout SECONDS] -- COMMAND [ARGUMENT ...]"
         ),
         description=(
-            "Ask the owner to approve a command and run it with secrets in its "
+            "Ask the owner to allow a command and run it with secrets in its "
             "environment. The command gets a fixed PATH, HOME=/nonexistent and "
             "its own TMPDIR, not the environment of the caller. With --root it "
             "gets HOME=/root and no TMPDIR."
@@ -195,7 +195,7 @@ def _choose_pin():
         left = _PIN_ATTEMPTS - attempt
         retry = f" ({left} attempts left)" if left else ""
         first = _read_hidden_line(
-            f"Approval PIN ({PIN_MIN_LENGTH}-{PIN_MAX_LENGTH} characters, no spaces): "
+            f"PIN ({PIN_MIN_LENGTH}-{PIN_MAX_LENGTH} characters, no spaces): "
         )
         if not valid_pin(first):
             first = None
@@ -218,12 +218,12 @@ def _choose_pin():
         if same:
             _status(
                 "\u2713",
-                "Approval PIN set. To approve, press y or h, then type the PIN.",
+                "PIN set. To allow, press y or h, then type the PIN.",
                 term.GREEN,
             )
             return pin
         _status("\u2717", f"PINs do not match{retry}", term.RED)
-    raise RuntimeError("approval PIN not set")
+    raise RuntimeError("PIN not set")
 
 
 def _open_vault(database, password):

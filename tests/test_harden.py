@@ -859,7 +859,7 @@ class HardenedAgentTests(unittest.TestCase):
         """Type the master password and the PIN, each after its own prompt."""
         for marker, answer in (
             (b"KeePass master password: ", b"fake-password"),
-            (b"Approval PIN (", _FAKE_PIN),
+            (b"PIN (", _FAKE_PIN),
             (b"Repeat the PIN: ", _FAKE_PIN),
         ):
             self._wait_until(

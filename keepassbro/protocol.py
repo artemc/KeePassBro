@@ -9,7 +9,7 @@ An ``ls`` request is ``{"op": "ls"}``. A ``run`` request contains ``why``,
 ``timeout`` in seconds. ``client_env`` is ignored. An omitted or null ``cwd``
 uses the broker process's working directory. A relative ``cwd`` is invalid;
 the accepted working directory is normalized with ``realpath`` and is shared
-by executable lookup, approval, grants, audit, and command execution. Omitted
+by executable lookup, the owner's decision, grants, audit, and command execution. Omitted
 ``pass_env`` is an empty mapping. ``timeout`` defaults to 600 seconds and must
 be between 0 and 600 seconds, inclusive. Each request line, including its
 newline, is limited to 1 MiB. Secret values from KeePass are never part of a
@@ -19,7 +19,7 @@ The broker builds the command environment with a fixed ``PATH`` of
 ``/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin``. By default,
 ``HOME`` is ``/nonexistent``; the broker refuses to start a command if that
 path exists. A client may pass ``HOME`` explicitly with ``pass_env``; the value
-is shown to the owner, and the agent can change it. For each approved run, the
+is shown to the owner, and the agent can change it. For each allowed run, the
 broker creates a 0700 temporary directory for ``TMPDIR`` and removes it when
 the run finishes. Since the requester has the same uid, it can observe the
 temporary path and race writes there before exec. ``KEEPASSBRO_RUN_ID`` is a random
@@ -56,7 +56,7 @@ used. ``HOME`` defaults to ``/root``, ``USER`` and ``LOGNAME`` are ``root``, and
 ``TMPDIR`` is not set. Secrets are passed through standard input to a short starter
 inside the scope, because sudo logs the values of variables that it is told to
 keep. All processes in the scope are stopped when the command ends. The starter compares
-the program and the script with the approved ones again. If sudo or systemd-run
+the program and the script with the allowed ones again. If sudo or systemd-run
 fails, the reply is ``internal_error``, not the exit status of a command. The
 audit record has ``root``.
 
@@ -73,7 +73,7 @@ Successful ``ls`` replies contain entry paths and field names only. Each ``ls``
 is written to the audit log with the number of entries. Successful
 ``run`` replies contain a decision (``once`` for this request, ``hour`` for an
 hour grant, including a repeated request served by that grant, or ``auto`` for
-automatic approval), command exit status, base64 stdout and stderr, and a
+automatically allowed), command exit status, base64 stdout and stderr, and a
 truncation flag; ``agent_stopping`` is true if the agent was being stopped when
 the command ended. This broker currently returns ``once`` or ``hour``. Each
 output stream is limited to 1 MiB after secret masking. A timed-out command

@@ -399,7 +399,7 @@ class ScriptQuestionTests(_Directory):
         self.assertEqual(self._ask(request, "n"), "deny")
         digest = hashlib.sha256(b"echo x\n").hexdigest()
         for text in (
-            "Script      CHANGED since last approval\n",
+            "Script      CHANGED since last allowed\n",
             "v details",
         ):
             self.assertIn(text, self.owner.screen)
@@ -563,9 +563,9 @@ class ScriptBrokerTests(_Directory):
 
         self._write("x.sh", "exit 3\n")
         self.assertEqual(self._run(argv, "n")["error"], "denied")
-        self.assertEqual(self.owner.screen.count("CHANGED since last approval"), 1)
+        self.assertEqual(self.owner.screen.count("CHANGED since last allowed"), 1)
         self.assertEqual(self._run(argv, "y" + _PIN)["exit"], 3)
-        self.assertEqual(self.owner.screen.count("CHANGED since last approval"), 2)
+        self.assertEqual(self.owner.screen.count("CHANGED since last allowed"), 2)
 
         # The first content is the changed one now, but its grant still holds.
         self._write("x.sh", "exit 0\n")

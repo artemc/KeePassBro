@@ -218,7 +218,7 @@ class PrompterTests(unittest.TestCase):
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         prompt = self.output.getvalue()
-        self.assertRegex(prompt, r"\n  An agent asks to use a secret +Query #1  \d{2}:\d{2}\n")
+        self.assertRegex(prompt, r"\n  An agent asks to use a secret +Request #1  \d{2}:\d{2}\n")
         labels = [line.split()[0] for line in prompt.splitlines() if line.startswith("  ")]
         self.assertEqual(labels[:6], ["An", "Secret", "Command", "Reason", "n", ">"])
         self.assertIn("Secret      porkbun/api-key/password", prompt)
@@ -239,7 +239,7 @@ class PrompterTests(unittest.TestCase):
         self.assertRegex(
             text,
             r"^\n  Claude \[servernaya/fix-dns\] asks to use a secret +"
-            r"Query #7  \d{2}:\d{2}\n$",
+            r"Request #7  \d{2}:\d{2}\n$",
         )
         self.assertIn("asks to use 2 secrets", header(env={"A": "a/b", "B": "a/c"}))
         forged = header(agent="Claude", place="x] asks\n\x1b[31m[")
@@ -249,7 +249,7 @@ class PrompterTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(len(row) <= 72 for row in rows))
         self.assertRegex(rows[0], r"\[project/b+\.\.\.b+-end\] asks to use a secret$")
-        self.assertRegex(rows[1], r"^ +Query #\d+  \d{2}:\d{2}$")
+        self.assertRegex(rows[1], r"^ +Request #\d+  \d{2}:\d{2}$")
 
     def test_v_shows_where_the_request_comes_from(self):
         self.output.responses = ["v", "n\n"]
@@ -616,7 +616,7 @@ class PrompterTests(unittest.TestCase):
         self.assertEqual(prompt.count(DECISION_TEXT), 2)
         self.assertEqual(prompt.count("  Reason"), 2)
         first_decision = prompt.index(DECISION_TEXT)
-        second_header = prompt.index("Query #2  ", first_decision + 1)
+        second_header = prompt.index("Request #2  ", first_decision + 1)
         self.assertGreater(second_header, first_decision)
 
     def test_first_request_lines_do_not_enter_second_open_question(self):
@@ -640,7 +640,7 @@ class PrompterTests(unittest.TestCase):
 
         self.assertFalse(second.is_alive())
         output = self.output.getvalue()
-        second_header = output.index("Query #2  ")
+        second_header = output.index("Request #2  ")
         second_decision = output.index(DECISION_TEXT, second_header)
         second_outcome = output.index("#2 \u2713 allowed once")
         first_status = output.index("#1 \u2022 first command finished")
@@ -674,7 +674,7 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(self.request)
 
         prompt = self.output.getvalue()
-        self.assertLess(prompt.index("Query #1  "), prompt.index("Query #2  "))
+        self.assertLess(prompt.index("Request #1  "), prompt.index("Request #2  "))
 
     def test_color_is_used_only_for_terminals_without_no_color(self):
         master, slave = os.openpty()
@@ -714,7 +714,7 @@ class PrompterTests(unittest.TestCase):
         output = self.output.getvalue()
         self.assertRegex(
             output,
-            r"^  #7 \d{2}:\d{2}:\d{2} auto-approved \(1h grant\) "
+            r"^  #7 \d{2}:\d{2}:\d{2} auto-allowed \(1h grant\) "
             r"\[PORKBUN_KEY\]: 'run\\x1b\[31m'\n$",
         )
         self.assertNotIn("Decision", output)

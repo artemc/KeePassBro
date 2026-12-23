@@ -399,7 +399,7 @@ class Broker:
         )
         self.prompter.rejected(
             prompt_request["request_number"],
-            "approvals locked after wrong PINs - type u to unlock",
+            "locked after wrong PINs - type u to unlock",
         )
         return _error("denied", "request denied")
 
@@ -861,11 +861,11 @@ class Broker:
                     executable_changed=True,
                 )
                 self._status(
-                    "\u2717", "Executable changed after approval - not run", RED
+                    "\u2717", "Executable changed after it was allowed - not run", RED
                 )
                 return _error(
                     "executable_changed",
-                    "requested executable changed after approval",
+                    "requested executable changed after it was allowed",
                 )
             current_script, current_allowed = identify(
                 argv, executable, cwd, {*values["pass_env"], *values["env"]}
@@ -880,11 +880,11 @@ class Broker:
                     executable_changed=True,
                 )
                 self._status(
-                    "\u2717", "Script changed after approval - not run", RED
+                    "\u2717", "Script changed after it was allowed - not run", RED
                 )
                 return _error(
                     "executable_changed",
-                    "requested script changed after approval",
+                    "requested script changed after it was allowed",
                 )
             if decision == "hour" and not self.grants.check(
                 fields,
@@ -911,7 +911,7 @@ class Broker:
                     granted=granted,
                     locked=True,
                 )
-                self._status("\u2717", "Approvals locked after wrong PINs - not run", RED)
+                self._status("\u2717", "Locked after wrong PINs - not run", RED)
                 return _error("denied", "request denied")
             # Printing can block on a stopped terminal, so nothing is printed
             # between the registration of the run and its start.
@@ -1066,8 +1066,8 @@ class Broker:
             broker_stopping=self._stopping,
         )
         if changed:
-            self._status("\u2717", "A file changed after approval - not run", RED)
-            return _error("executable_changed", "a file changed after approval")
+            self._status("\u2717", "A file changed after it was allowed - not run", RED)
+            return _error("executable_changed", "a file changed after it was allowed")
         if self._stopping:
             return _error("stopping", "keepassbro agent is stopping")
         if result.timed_out:
