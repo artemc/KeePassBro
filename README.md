@@ -18,11 +18,14 @@ You start the broker, unlock the database and choose a PIN:
 
 ![The broker starts, unlocks the database, sets a PIN and waits for requests](docs/start.png)
 
-Instead of the PIN you can [connect a phone](#allow-on-a-phone).
-
 An agent asks to use a secret, you decide, the command runs:
 
 ![A request from Claude is allowed once and the command finishes](docs/request.png)
+
+Or [connect a phone](#allow-on-a-phone): the request comes to the terminal and
+the phone at once, and you allow it with your fingerprint instead of the PIN:
+
+![The same request in the terminal and on the phone](docs/phone.png)
 
 ## How it works
 
