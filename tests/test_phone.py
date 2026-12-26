@@ -1,0 +1,711 @@
+"""The phone: its saved key, the page's calls, and the shared question."""
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fido2 import cbor
+import http_ece
+
+from keepassbro import client, phone as phone_module, phone_page
+from keepassbro.phone import Phone, PhoneError, Store, page_address
+from keepassbro.prompt import IDLE_TEXT, Prompter
+from keepassbro.script import Script
+from tests.agent_terminal import AgentTerminalCase, PASSWORD, Terminal
+
+_URL = "https://keys.example.com/kpb/"
+_ORIGIN = "https://keys.example.com"
+_REQUEST = {
+    "pid": 4321,
+    "parent_cmdline": ["agent"],
+    "cwd": "/tmp",
+    "exe": "/usr/bin/true",
+    "why": "phone test",
+    "env": {"TOKEN": "stripe/secret-key/password"},
+    "argv": ["true", "--fast"],
+    "agent": "Claude",
+    "place": "shop/fix-refunds",
+}
+
+
+def _encode(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _decode(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class FakePhone:
+    """A browser and its built-in authenticator, over plain HTTP."""
+
+    def __init__(self, port, origin=_ORIGIN, rp="keys.example.com", prefix=""):
+        self.port, self.origin, self.rp, self.prefix = port, origin, rp, prefix
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.key_id = os.urandom(32)
+        self.push_key = ec.generate_private_key(ec.SECP256R1())
+        self.push_secret = os.urandom(16)
+        self.push = {
+            "endpoint": "https://fcm.googleapis.com/fcm/send/fake",
+            "keys": {
+                "p256dh": _encode(
+                    self.push_key.public_key().public_bytes(
+                        Encoding.X962, PublicFormat.UncompressedPoint
+                    )
+                ),
+                "auth": _encode(self.push_secret),
+            },
+        }
+        self.cookie = None
+        self.cookie_header = ""
+
+    def call(self, path, body=None, origin=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Cookie": f"keepassbro={self.cookie}"} if self.cookie else {}
+        if body is not None:
+            headers["Origin"] = origin or self.origin
+        try:
+            connection.request(
+                "GET" if body is None else "POST",
+                f"{self.prefix}/api/{path}",
+                None if body is None else json.dumps(body),
+                headers,
+            )
+            answer = connection.getresponse()
+            found = answer.getheader("Set-Cookie")
+            if found:
+                self.cookie_header = found
+                self.cookie = re.match(r"keepassbro=([^;]+)", found)[1]
+            return answer.status, json.loads(answer.read())
+        finally:
+            connection.close()
+
+    def _client_data(self, kind, challenge, origin):
+        return json.dumps(
+            {"type": kind, "challenge": challenge, "origin": origin or self.origin}
+        ).encode()
+
+    def _auth_data(self, flags, rp=None):
+        return hashlib.sha256((rp or self.rp).encode()).digest() + struct.pack(">BI", flags, 0)
+
+    def make(self, options, flags=0x45, origin=None):
+        numbers = self.key.public_key().public_numbers()
+        public = {1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")}
+        data = (
+            self._auth_data(flags)
+            + bytes(16)
+            + struct.pack(">H", len(self.key_id))
+            + self.key_id
+            + cbor.encode(public)
+        )
+        made = cbor.encode({"fmt": "none", "attStmt": {}, "authData": data})
+        return self._credential(
+            clientDataJSON=self._client_data(
+                "webauthn.create", options["publicKey"]["challenge"], origin
+            ),
+            attestationObject=made,
+        )
+
+    def sign(self, options, flags=0x05, origin=None, rp=None, key=None):
+        client_data = self._client_data(
+            "webauthn.get", options["publicKey"]["challenge"], origin
+        )
+        data = self._auth_data(flags, rp)
+        signature = (key or self.key).sign(
+            data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())
+        )
+        return self._credential(
+            clientDataJSON=client_data, authenticatorData=data, signature=signature
+        )
+
+    def _credential(self, **response):
+        return {
+            "id": _encode(self.key_id),
+            "rawId": _encode(self.key_id),
+            "type": "public-key",
+            "response": {name: _encode(value) for name, value in response.items()},
+        }
+
+    def pair(self, **changes):
+        status, start = self.call("pair/begin", {})
+        if status != 200:
+            return status, start
+        body = {
+            "token": start["token"],
+            "credential": self.make(start["options"], **changes),
+            "push": self.push,
+        }
+        return self.call("pair/finish", body)
+
+    def allow(self, question_id, choice="once", **changes):
+        status, start = self.call("allow/begin", {"id": question_id, "choice": choice})
+        if status != 200 or start["state"] != "waiting":
+            return status, start
+        return self.call(
+            "allow/finish",
+            {"id": question_id, "credential": self.sign(start["options"], **changes)},
+        )
+
+    def read_push(self, body):
+        return json.loads(
+            http_ece.decrypt(body, private_key=self.push_key, auth_secret=self.push_secret)
+        )
+
+
+class AddressTests(unittest.TestCase):
+    def test_only_https_with_a_domain_name(self):
+        self.assertEqual(page_address("https://keys.example.com"), "https://keys.example.com/")
+        self.assertEqual(page_address("http://localhost:8377/"), "http://localhost:8377/")
+        for url in (
+            "http://keys.example.com/",
+            "https://192.0.2.1/",
+            "https://[2001:db8::1]/",
+            "https://user@keys.example.com/",
+            "https://keys.example.com/?x",
+            "https://keys.example.com:x/",
+            "keys.example.com",
+            "",
+        ):
+            with self.subTest(url), self.assertRaises(PhoneError):
+                page_address(url)
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "new" / "phone.json"
+
+    def test_saved_data_is_encrypted_private_and_readable_again(self):
+        store = Store(self.path, "master")
+        self.assertFalse(store.exists)
+        store.save({"cookie": "visible-marker"})
+        self.assertNotIn("visible-marker", self.path.read_text())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(Store(self.path, "master").load(), {"cookie": "visible-marker"})
+        self.assertEqual(os.listdir(self.path.parent), ["phone.json"])
+
+    def test_another_password_or_a_changed_file_is_refused(self):
+        Store(self.path, "master").save({"a": 1})
+        with self.assertRaises(PhoneError):
+            Store(self.path, "other").load()
+        saved = json.loads(self.path.read_text())
+        damaged = bytearray(_decode(saved["data"]))
+        damaged[0] ^= 1
+        for text in (
+            json.dumps(saved | {"data": _encode(bytes(damaged))}),
+            json.dumps({"salt": saved["salt"]}),
+            "[]",
+            "",
+        ):
+            self.path.write_text(text)
+            with self.subTest(text[:20]), self.assertRaises(PhoneError):
+                Store(self.path, "master").load()
+
+
+class PhoneCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "phone.json"
+        self.store = Store(self.path, "master")
+        self.sent = []
+        change = patch.object(phone_module.urllib.request, "urlopen", self._urlopen)
+        change.start()
+        self.addCleanup(change.stop)
+        self.push_error = None
+
+    def _urlopen(self, request, timeout):
+        self.sent.append(request)
+        if self.push_error:
+            raise self.push_error
+        return tempfile.TemporaryFile()
+
+    def start(self, **options):
+        options = options or {"url": _URL, "port": _free_port()}
+        phone = Phone(self.store, **options)
+        phone.start()
+        self.addCleanup(phone.stop)
+        return phone
+
+    def connect(self):
+        phone = self.start()
+        browser = FakePhone(phone.port)
+        self.assertEqual(browser.pair()[0], 200)
+        phone.accept()
+        return phone, browser
+
+    def ask(self, phone, choices=("once", "hour"), seconds=30, failed=None):
+        question = phone.ask(
+            {"title": "Claude asks"},
+            list(choices),
+            time.monotonic() + seconds,
+        )
+        phone.notify(question, failed or (lambda question: None))
+        self.addCleanup(self._finish, phone, question)
+        return question
+
+    @staticmethod
+    def _finish(phone, question):
+        try:
+            phone.finish(question)
+        except OSError:
+            pass  # The test has finished it.
+
+
+class PairingTests(PhoneCase):
+    def test_a_phone_counts_only_after_the_owner_accepts_it(self):
+        phone = self.start()
+        browser = FakePhone(phone.port)
+        self.assertEqual(browser.call("state")[1]["phase"], "pair")
+        self.assertIsNone(phone.wait_candidate(0))
+        status, answer = browser.pair()
+        self.assertEqual(status, 200)
+        self.assertRegex(answer["code"], r"^\d{4}$")
+        self.assertEqual(phone.wait_candidate(0), answer["code"])
+        self.assertEqual(
+            browser.call("state")[1], {"phase": "confirm", "code": answer["code"]}
+        )
+        self.assertFalse(phone.connected)
+        self.assertFalse(self.path.exists())
+        phone.accept()
+        self.assertEqual(browser.call("state")[1]["phase"], "connected")
+        for part in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/kpb/"):
+            self.assertIn(part, browser.cookie_header)
+
+    def test_the_second_candidate_is_refused_and_sees_no_code(self):
+        phone = self.start()
+        first, second = FakePhone(phone.port), FakePhone(phone.port)
+        code = first.pair()[1]["code"]
+        self.assertEqual(second.pair()[0], 409)
+        self.assertEqual(phone.wait_candidate(0), code)
+        self.assertEqual(second.call("state")[1]["phase"], "pair")
+        phone.refuse()
+        self.assertEqual(first.call("state")[1]["phase"], "pair")
+        self.assertIsNone(phone.wait_candidate(0))
+        self.assertEqual(second.pair()[0], 200)
+
+    def test_a_connected_broker_takes_no_other_phone(self):
+        phone, _browser = self.connect()
+        other = FakePhone(phone.port)
+        self.assertEqual(other.call("state")[1], {"phase": "stranger"})
+        self.assertEqual(other.pair()[0], 403)
+
+    def test_bad_registrations_are_refused(self):
+        phone = self.start()
+        browser = FakePhone(phone.port)
+        self.assertEqual(browser.pair(origin="https://evil.example.com")[0], 400)
+        self.assertEqual(browser.pair(origin=_ORIGIN + ":8443")[0], 400)
+        self.assertEqual(browser.pair(flags=0x41)[0], 400)  # No fingerprint.
+        good = browser.push["endpoint"]
+        for endpoint in (
+            "http://fcm.googleapis.com/x",
+            "https://127.0.0.1/x",
+            "https://fcm.googleapis.com.evil.example.com/x",
+            "https://fcm.googleapis.com:22/x",
+            "https://evilpush.apple.com/x",
+            7,
+        ):
+            browser.push["endpoint"] = endpoint
+            with self.subTest(endpoint):
+                self.assertEqual(browser.pair()[0], 400)
+        browser.push["endpoint"] = good
+        self.assertIsNone(phone.wait_candidate(0))
+        self.assertEqual(browser.pair()[0], 200)
+
+    def test_the_phone_survives_a_restart(self):
+        phone, browser = self.connect()
+        phone.stop()
+        again = self.start(data=Store(self.path, "master").load())
+        self.assertTrue(again.connected)
+        self.assertEqual((again.url, again.port), (phone.url, phone.port))
+        self.assertEqual(browser.call("state")[1]["phase"], "connected")
+        question = self.ask(again)
+        self.assertEqual(browser.allow(question.id)[1]["state"], "allowed_once")
+
+    def test_a_new_push_address_is_saved_only_from_the_phone(self):
+        phone, browser = self.connect()
+        push = browser.push | {"endpoint": "https://web.push.apple.com/new"}
+        self.assertEqual(FakePhone(phone.port).call("push", {"push": push})[0], 403)
+        self.assertEqual(browser.call("push", {"push": push})[0], 200)
+        saved = Store(self.path, "master").load()
+        self.assertEqual(saved["push"]["endpoint"], push["endpoint"])
+
+    def test_a_busy_port_is_explained(self):
+        phone = self.start()
+        with self.assertRaisesRegex(PhoneError, f"port {phone.port}"):
+            Phone(self.store, url=_URL, port=phone.port).start()
+
+
+class AnswerTests(PhoneCase):
+    def setUp(self):
+        super().setUp()
+        self.phone, self.browser = self.connect()
+
+    def test_allow_once_and_for_an_hour(self):
+        for choice, state in (("once", "allowed_once"), ("hour", "allowed_hour")):
+            question = self.ask(self.phone)
+            self.assertEqual(self.browser.call("state")[1]["waiting"], question.id)
+            view = self.browser.call(f"request/{question.id}")[1]
+            self.assertEqual((view["title"], view["state"]), ("Claude asks", "waiting"))
+            self.assertEqual(self.browser.allow(question.id, choice)[1], {"state": state})
+            self.assertEqual((question.decision, question.on_phone), (choice, True))
+            self.phone.finish(question)
+            self.assertIsNone(self.browser.call("state")[1]["waiting"])
+            self.assertEqual(self.browser.call(f"request/{question.id}")[1], {"state": state})
+
+    def test_deny_needs_no_signature(self):
+        question = self.ask(self.phone)
+        self.assertEqual(self.browser.call("deny", {"id": question.id})[1], {"state": "denied"})
+        self.assertEqual(question.decision, "deny")
+
+    def test_only_the_connected_phone_sees_and_answers(self):
+        question = self.ask(self.phone)
+        stranger = FakePhone(self.phone.port)
+        for cookie in (None, "x" * 43):
+            stranger.cookie = cookie
+            self.assertEqual(stranger.call("state")[1], {"phase": "stranger"})
+            for path, body in (
+                (f"request/{question.id}", None),
+                ("deny", {"id": question.id}),
+                ("allow/begin", {"id": question.id, "choice": "once"}),
+                ("allow/finish", {"id": question.id, "credential": {}}),
+            ):
+                self.assertEqual(stranger.call(path, body)[0], 403, path)
+        self.assertIsNone(question.decision)
+
+    def test_calls_from_another_site_are_refused(self):
+        question = self.ask(self.phone)
+        status, _ = self.browser.call(
+            "deny", {"id": question.id}, origin="https://evil.example.com"
+        )
+        self.assertEqual(status, 403)
+        self.assertIsNone(question.decision)
+
+    def test_a_wrong_signature_does_not_allow(self):
+        question = self.ask(self.phone)
+        for changes in (
+            {"flags": 0x01},  # Touched, but no fingerprint.
+            {"flags": 0x04},
+            {"origin": "https://evil.example.com"},
+            {"origin": _ORIGIN + ":8443"},
+            {"rp": "evil.example.com"},
+            {"key": ec.generate_private_key(ec.SECP256R1())},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(self.browser.allow(question.id, **changes)[0], 403)
+                self.assertIsNone(question.decision)
+        self.assertEqual(self.browser.allow(question.id)[1]["state"], "allowed_once")
+
+    def test_a_signature_is_bound_to_one_question_and_one_choice(self):
+        first = self.ask(self.phone)
+        body = {"id": first.id, "choice": "once"}
+        old = self.browser.sign(self.browser.call("allow/begin", body)[1]["options"])
+        # Another choice was started since: the old signature must not count.
+        self.browser.call("allow/begin", body | {"choice": "hour"})
+        finish = {"id": first.id, "credential": old}
+        self.assertEqual(self.browser.call("allow/finish", finish)[0], 403)
+        self.assertEqual(self.browser.call("allow/finish", finish)[0], 400)
+        self.phone.finish(first)
+        second = self.ask(self.phone)
+        self.browser.call("allow/begin", {"id": second.id, "choice": "once"})
+        finish["id"] = second.id
+        self.assertEqual(self.browser.call("allow/finish", finish)[0], 403)
+        self.assertIsNone(second.decision)
+
+    def test_an_hour_that_is_not_offered_cannot_be_chosen(self):
+        question = self.ask(self.phone, choices=("once",))
+        self.assertEqual(self.browser.allow(question.id, "hour")[0], 400)
+        self.assertEqual(self.browser.allow(question.id, "deny")[0], 400)
+        self.assertIsNone(question.decision)
+
+    def test_a_late_answer_does_not_count(self):
+        question = self.ask(self.phone, seconds=0.3)
+        options = self.browser.call("allow/begin", {"id": question.id, "choice": "once"})[1]
+        time.sleep(0.35)
+        body = {"id": question.id, "credential": self.browser.sign(options["options"])}
+        self.assertEqual(self.browser.call("allow/finish", body)[1], {"state": "expired"})
+        self.assertEqual(question.settle("once", on_phone=True), "timeout")
+        self.assertIsNone(question.decision)
+
+    def test_the_first_answer_counts(self):
+        question = self.ask(self.phone)
+        self.assertEqual(question.settle("deny"), "deny")
+        self.assertEqual(self.browser.allow(question.id)[1], {"state": "denied"})
+        self.assertFalse(question.on_phone)
+
+    def test_push_is_encrypted_signed_and_holds_only_the_title(self):
+        question = self.ask(self.phone)
+        deadline = time.monotonic() + 5
+        while not self.sent and time.monotonic() < deadline:
+            time.sleep(0.005)
+        request = self.sent[0]
+        self.assertEqual(
+            self.browser.read_push(request.data), {"id": question.id, "text": "Claude asks"}
+        )
+        self.assertNotIn(b"Claude", request.data)
+        self.assertIn("vapid", request.headers["Authorization"].lower())
+        self.assertLessEqual(int(request.headers["Ttl"]), 30)
+
+    def test_a_failed_push_is_reported(self):
+        self.push_error = OSError("no network")
+        failed = threading.Event()
+        self.ask(self.phone, failed=lambda question: failed.set())
+        self.assertTrue(failed.wait(5))
+
+    def test_page_files_and_malformed_calls(self):
+        for prefix in ("", "/kpb"):
+            for path, (kind, body) in phone_page.FILES.items():
+                connection = http.client.HTTPConnection("127.0.0.1", self.phone.port, timeout=10)
+                connection.request("GET", prefix + path)
+                answer = connection.getresponse()
+                self.assertEqual((answer.status, answer.read()), (200, body), prefix + path)
+                self.assertEqual(answer.getheader("Content-Type"), kind)
+                self.assertIn("frame-ancestors 'none'", answer.getheader("Content-Security-Policy"))
+                connection.close()
+        self.browser.prefix = "/kpb"
+        self.assertEqual(self.browser.call("state")[1]["phase"], "connected")
+        for body in ([], 5, {"id": 5}, {"id": []}, {"x": "y" * 30_000}):
+            self.assertIn(self.browser.call("deny", body)[0], (200, 400))
+        self.assertEqual(self.browser.call("nothing", {})[0], 404)
+        self.assertEqual(self.browser.call("state")[0], 200)
+
+
+class PromptTests(PhoneCase):
+    """The question in the terminal while it is also open on the phone."""
+
+    def setUp(self):
+        super().setUp()
+        for change in (
+            patch("keepassbro.prompt._FOLLOW_UP_PAUSE_SECONDS", 0),
+            patch.dict(os.environ, {"NO_COLOR": "1"}),
+        ):
+            change.start()
+            self.addCleanup(change.stop)
+        self.phone, self.browser = self.connect()
+        self.terminal = Terminal()
+        self.addCleanup(self.terminal.close)
+        self.prompter = Prompter(
+            self.terminal.input, self.terminal.output, timeout=20, phone=self.phone
+        )
+
+    def question(self, request=_REQUEST, prompter=None):
+        """Ask in a thread; return its result list, the thread and the id."""
+        request = dict(request)
+        result = []
+        thread = threading.Thread(
+            target=lambda: result.append(((prompter or self.prompter).ask(request), request)),
+            daemon=True,
+        )
+        thread.start()
+        deadline = time.monotonic() + 10
+        while (waiting := self.browser.call("state")[1]["waiting"]) is None:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        return result, thread, waiting
+
+    def answer(self, result, thread):
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        return result[0]
+
+    def test_allowed_on_the_phone(self):
+        result, thread, waiting = self.question()
+        self.browser.allow(waiting, "hour")
+        decision, request = self.answer(result, thread)
+        self.assertEqual((decision, request["answered_on"]), ("hour", "phone"))
+        self.terminal.wait("allowed for 1 hour on the phone")
+        self.assertIn("  Allow on your phone    n deny    v details", self.terminal.screen)
+        self.assertNotIn("PIN", self.terminal.screen)
+
+    def test_denied_in_the_terminal(self):
+        result, thread, waiting = self.question()
+        self.terminal.type("n")
+        decision, request = self.answer(result, thread)
+        self.assertEqual(decision, "deny")
+        self.assertNotIn("answered_on", request)
+        self.assertEqual(self.browser.allow(waiting)[1], {"state": "denied"})
+
+    def test_the_terminal_cannot_allow(self):
+        result, thread, waiting = self.question()
+        self.terminal.type("y")
+        self.terminal.wait("Allow on your phone. Here you can only deny.")
+        self.terminal.type("h")
+        self.terminal.wait("Allow on your phone. Here you can only deny.", 2)
+        self.terminal.type("1234\n")
+        self.terminal.wait("Press one of the keys.")
+        self.assertEqual(result, [])
+        self.browser.call("deny", {"id": waiting})
+        self.assertEqual(self.answer(result, thread)[0], "deny")
+        self.terminal.wait("denied on the phone")
+
+    def test_details_give_the_phone_more_time_too(self):
+        result, thread, waiting = self.question()
+        before = self.browser.call(f"request/{waiting}")[1]["left"]
+        time.sleep(0.5)
+        self.terminal.type("v")
+        self.terminal.wait("Allow on your phone", 2)
+        deadline = time.monotonic() + 5
+        while self.browser.call(f"request/{waiting}")[1]["left"] < before - 0.4:
+            self.assertLess(time.monotonic(), deadline)
+        self.browser.allow(waiting)
+        self.assertEqual(self.answer(result, thread)[0], "once")
+
+    def test_no_answer(self):
+        prompter = Prompter(
+            self.terminal.input, self.terminal.output, timeout=0.5, phone=self.phone
+        )
+        result, thread, waiting = self.question(prompter=prompter)
+        self.assertEqual(self.answer(result, thread)[0], "timeout")
+        self.assertEqual(self.browser.allow(waiting)[1], {"state": "expired"})
+
+    def test_a_failed_push_is_shown_and_the_page_still_works(self):
+        self.push_error = OSError("no network")
+        result, thread, waiting = self.question()
+        self.terminal.wait("! Phone not notified. Open the page on your phone.\r\n  > ")
+        self.browser.allow(waiting)
+        self.assertEqual(self.answer(result, thread)[0], "once")
+
+    def test_everything_unusual_is_among_the_main_rows(self):
+        script = Script("/tmp/run.sh", b"echo one\necho \x1b[31mtwo\n", os.stat("/tmp"))
+        request = _REQUEST | {
+            "root": True,
+            "hour_allowed": False,
+            "code_known": False,
+            "warning": "program is writable by the agent",
+            "pass_env": {"HOME": "/tmp/evil"},
+            "why": "first\n\u202esecond",
+            "place": "shop/\x1b[2Jx",
+            "script": script,
+        }
+        result, thread, waiting = self.question(request)
+        view = self.browser.call(f"request/{waiting}")[1]
+        rows = {label: text for label, text, _kind in view["main"]}
+        self.assertTrue(view["root"])
+        self.assertEqual(view["choices"], ["once"])
+        self.assertEqual(rows["Secret"], "stripe/secret-key/password")
+        self.assertEqual(rows["Command"], "true --fast")
+        self.assertEqual(rows["Env"], "HOME=/tmp/evil")
+        self.assertEqual(rows["Warning"], "program is writable by the agent")
+        self.assertEqual(rows["Script"], "may run other code")
+        self.assertEqual(view["script"], "echo one\necho \\x1b[31mtwo")
+        self.assertEqual(rows["Reason"], "first\\x0a\\u202esecond")
+        self.assertEqual(view["place"], "shop/\\x1b[2Jx")
+        self.browser.call("deny", {"id": waiting})
+        self.answer(result, thread)
+
+
+class AgentTests(AgentTerminalCase):
+    """The real broker: connect a phone, allow with it, start again."""
+
+    def setUp(self):
+        super().setUp()
+        # Push must not leave the test machine.
+        change = patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:1", "https_proxy": ""})
+        change.start()
+        self.addCleanup(change.stop)
+        os.environ.pop("https_proxy")
+        self.port = _free_port()
+        self.browser = FakePhone(self.port)
+
+    def _password(self, count=1):
+        self.terminal.wait("KeePass master password: ", count)
+        self._wait_for(lambda: not self.terminal.echo())
+        self.terminal.type(PASSWORD + "\n")
+
+    def _connect(self):
+        self._launch(*self._command(), "--phone", _URL, "--phone-port", str(self.port))
+        self._password()
+        self.terminal.wait(f"Open {_URL} on your phone")
+
+    def _run(self):
+        answer = []
+        with patch.dict(os.environ, {"KEEPASSBRO_SOCK": str(self.socket)}):
+            thread = threading.Thread(
+                target=lambda: answer.append(
+                    client.run("phone", {"TOKEN": "porkbun/api-key/password"}, ["true"])
+                ),
+                daemon=True,
+            )
+            thread.start()
+            self._wait_for(lambda: self.browser.call("state")[1]["waiting"])
+            waiting = self.browser.call("state")[1]["waiting"]
+            self.assertEqual(self.browser.allow(waiting)[1], {"state": "allowed_once"})
+            thread.join(15)
+        self.assertEqual((answer[0]["ok"], answer[0]["exit"]), (True, 0))
+
+    def test_connect_allow_and_restart(self):
+        self._connect()
+        first = FakePhone(self.port)
+        code = first.pair()[1]["code"]
+        self.terminal.wait(f"A phone asks to connect. Code: {code}")
+        self.terminal.wait("Enter to refuse: ")
+        time.sleep(0.05)
+        self.terminal.type("\n")
+        self.terminal.wait("Phone refused")
+        code = self.browser.pair()[1]["code"]
+        self.terminal.wait(f"A phone asks to connect. Code: {code}")
+        self.terminal.wait("Enter to refuse: ", 2)
+        time.sleep(0.05)
+        self.terminal.type("not the password\n")
+        self.terminal.wait("Wrong master password (2 attempts left)")
+        self.terminal.wait("Enter to refuse: ", 3)
+        time.sleep(0.05)
+        self.assertFalse(self.phone_file.exists())
+        self.terminal.type(PASSWORD + "\n")
+        self.terminal.wait(IDLE_TEXT)
+        self._run()
+        self.terminal.wait("allowed once on the phone")
+        self.terminal.type("q\n")
+        self.agent.wait(10)
+
+        shown = self.terminal.screen.count(IDLE_TEXT)
+        self._launch(*self._command())
+        self._password(2)
+        self.terminal.wait("Phone connected", 2)
+        self.terminal.wait(IDLE_TEXT, shown + 1)
+        self._run()
+        self.assertNotIn("Choose a PIN", self.terminal.screen)
+        self.assertNotIn(PASSWORD, self.terminal.screen)
+        records = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([r.get("event") for r in records].count("phone_connected"), 1)
+        answered = [r for r in records if r.get("answered_on") == "phone"]
+        self.assertTrue(answered)
+
+    def test_a_damaged_phone_file_does_not_fall_back_to_the_pin(self):
+        self.phone_file.write_text("{}")
+        self._launch(*self._command())
+        self._password()
+        self.terminal.wait("the saved phone cannot be read")
+        self.assertEqual(self.agent.wait(10), 2)
+        self.assertNotIn("Choose a PIN", self.terminal.screen)
+
+    def test_pin_option_ignores_the_phone(self):
+        self.phone_file.write_text("{}")
+        self._launch(*self._command(), "--pin")
+        self._type_credentials()
+        self.terminal.wait(IDLE_TEXT)
+
+
+if __name__ == "__main__":
+    unittest.main()

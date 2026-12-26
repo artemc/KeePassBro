@@ -1114,6 +1114,8 @@ class Broker:
         )
         if prompt_request["root"]:
             record["root"] = True
+        if prompt_request.get("answered_on"):
+            record["answered_on"] = prompt_request["answered_on"]
         script = prompt_request["script"]
         if script is not None:
             record["script"] = script.path

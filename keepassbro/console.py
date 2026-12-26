@@ -99,6 +99,8 @@ class Console:
     def help(self):
         self._say("Commands (type a letter, then Enter):")
         for key, text in _HELP:
+            if key == "u" and getattr(self.prompter, "phone", None) is not None:
+                continue  # Without a PIN nothing gets locked.
             self._say(f"  {self._paint(key, term.CYAN)}  {text}")
 
     def show_grants(self):

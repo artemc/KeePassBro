@@ -235,10 +235,10 @@ class PrompterTests(unittest.TestCase):
         def header(**changes):
             return prompter._render(dict(self.request, **changes)).split("  Secret")[0]
 
-        text = header(agent="Claude", place="servernaya/fix-dns", request_number=7)
+        text = header(agent="Claude", place="shop/fix-dns", request_number=7)
         self.assertRegex(
             text,
-            r"^\n  Claude \[servernaya/fix-dns\] asks to use a secret +"
+            r"^\n  Claude \[shop/fix-dns\] asks to use a secret +"
             r"Request #7  \d{2}:\d{2}\n$",
         )
         self.assertIn("asks to use 2 secrets", header(env={"A": "a/b", "B": "a/c"}))

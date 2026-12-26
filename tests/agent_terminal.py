@@ -87,6 +87,7 @@ class AgentTerminalCase(unittest.TestCase):
         self.root = Path(directory.name)
         self.database = self.root / "fake.kdbx"
         self.log = self.root / "log.jsonl"
+        self.phone_file = self.root / "phone.json"
         self.socket = self.root / "agent.sock"
         shutil.copyfile(self.source, self.database)
         self.terminal = Terminal()
@@ -110,6 +111,7 @@ class AgentTerminalCase(unittest.TestCase):
                 "NO_COLOR": "1",
                 "KEEPASSBRO_SOCK": str(self.socket),
                 "KEEPASSBRO_LOG": str(self.log),
+                "KEEPASSBRO_PHONE": str(self.phone_file),
                 "PS1": "SHELL> ",
                 "HISTFILE": "/dev/null",
             },

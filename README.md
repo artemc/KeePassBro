@@ -18,6 +18,8 @@ You start the broker, unlock the database and choose a PIN:
 
 ![The broker starts, unlocks the database, sets a PIN and waits for requests](docs/start.png)
 
+Instead of the PIN you can [connect a phone](#allow-on-a-phone).
+
 An agent asks to use a secret, you decide, the command runs:
 
 ![A request from Claude is allowed once and the command finishes](docs/request.png)
@@ -89,10 +91,24 @@ It does not protect against a malicious or compromised agent:
 - The script is checked again right before the start; a change in the instant
   between that check and the start is not noticed.
 - Any process of the same Unix user can send requests. Allowing one needs the
-  PIN, so typing into the owner's terminal (`tmux send-keys` and the like) is
+  PIN or the phone, so typing into the owner's terminal (`tmux send-keys` and the like) is
   not enough. If the system allows ptrace, such a process may also read the
   broker's memory.
 - A compromised owner account or machine (keylogger, root) is out of scope.
+
+### What the phone does not stop
+
+A process of the same user cannot answer for the phone: it has no fingerprint,
+and a signature counts for one question and one choice. But the phone signs a
+number, not the text on its screen. A process that can change the page can show
+one command and have you allow another:
+
+- as root, by changing the proxy or taking its certificate key;
+- while the broker is not running, by listening on its port;
+- through another page at the same address that it can write to.
+
+It can also delete the saved phone; the broker then asks for a new PIN at the
+start. If a phone is connected and you are asked for a PIN, stop.
 
 ### What the PIN does not stop
 
@@ -150,7 +166,56 @@ hour grants included. Type `u` and the master password to unlock; `?` lists the
 other commands. The database is read once, at startup: `u` takes the password
 that was valid then, and later changes to the file need a restart.
 
-Agent:
+### Allow on a phone
+
+With a phone connected there is no PIN: each request sends a notification, you
+open it, read the command and allow it with your fingerprint or face. The
+terminal shows the same question and can only deny. The first answer counts.
+
+You need a domain name with an HTTPS certificate whose proxy passes requests to
+the broker, for example nginx on the same machine:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name keys.example.com;
+    ssl_certificate     /etc/nginx/certs/keys.pem;
+    ssl_certificate_key /etc/nginx/certs/keys.key;
+    location / { proxy_pass http://127.0.0.1:8377; }
+}
+```
+
+The address does not have to be open to the internet; the phone must reach it,
+for example at home or over a VPN. Notifications arrive without that. Best give
+the page a name of its own: other pages at the same address could change what
+it shows.
+
+Connect the phone once:
+
+```sh
+sudo apt install python3-fido2 python3-http-ece python3-py-vapid
+keepassbro agent --db ~/secrets.kdbx --phone https://keys.example.com/
+```
+
+Open the address on the phone and press `Connect this phone`. If the terminal
+shows the same code as the phone, type the master password. From then on start
+the broker as usual, without `--phone`. Running it with `--phone` again
+connects another phone instead. `--phone-port` changes the local port 8377.
+
+If the phone is lost or out of reach, start the broker with `--pin`.
+
+What passes where:
+
+- The notification goes through the push service of the browser (Google for
+  Chrome on Android). It is encrypted for the phone and says only which project
+  asks, not the secret or the command.
+- The command, the names of the secrets and the answer pass only between the
+  phone and the broker. Secret values are never sent to the phone.
+- The key that signs the answer stays in the phone. The broker keeps its public
+  half in `~/.local/state/keepassbro/phone.json`, encrypted with the master
+  password, so that an agent cannot connect a phone of its own.
+
+### Commands of the agent
 
 ```sh
 keepassbro ls

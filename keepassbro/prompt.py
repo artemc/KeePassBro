@@ -60,11 +60,16 @@ _MAX_HINTS = 5
 _OWNER_HOME = pwd.getpwuid(os.getuid()).pw_dir
 MAX_SCRIPT_ROWS = 400
 MAX_VIEW_EXTENSIONS = 3
+_MAX_PHONE_FIELD = 2000
+_MAX_PHONE_SCRIPT = 100_000
 DECISION_TEXT = "  > "
 
 _CHOICES = (("n", "deny"), ("y", "allow once"))
 _HOUR_CHOICE = ("h", "allow for 1 hour")
 _VIEW_CHOICE = ("v", "details")
+
+PHONE_TEXT = "Allow on your phone"
+_PHONE_FAILED = "Phone not notified. Open the page on your phone."
 
 _OUTCOMES = {
     "deny": ("\u2717 denied", _RED),
@@ -149,15 +154,22 @@ class Prompter:
     summed across requests and only a correct PIN resets the sum, so stopping
     short of the limit with ``n`` or a timeout does not give free guesses.
     The typed PIN is never written to the output, a log or an exception.
+
+    With ``phone`` (a connected ``keepassbro.phone.Phone``) each question is
+    also open on the phone, and only the phone can allow: the terminal can deny
+    and show details. The first answer counts. ``ask`` then sets
+    ``answered_on`` in ``request`` if the answer came from the phone.
     """
 
-    def __init__(self, input, output, timeout=120, pin=None):
+    def __init__(self, input, output, timeout=120, pin=None, phone=None):
         if timeout < 0:
             raise ValueError("timeout must be non-negative")
         self.input = input
         self.output = output
         self.timeout = timeout
         self.pin = pin
+        self.phone = phone
+        self._question = None  # The one open on the phone.
         self._lock_state = threading.Lock()
         self._locked = False
         self._wrong_attempts = 0
@@ -227,14 +239,15 @@ class Prompter:
                 approved = self._approved_scripts.get(script.path, script.digest)
                 prompt_request["script_changed"] = approved != script.digest
             outcome = None
+            question = None
             with hidden_input(self.input, keys=True):
                 try:
                     rendered = self._render(prompt_request)
-                    question, decision_line = rendered.rsplit("\n", 1)
+                    body, decision_line = rendered.rsplit("\n", 1)
                     hour_allowed = self._hour_offered(prompt_request)
                     with self._display_lock:
                         self._interaction_active = True
-                        self.output.write(question + "\n")
+                        self.output.write(body + "\n")
                         self.output.flush()
                     self._pause_after_previous_question(request_number)
                     with self._display_lock:
@@ -247,6 +260,16 @@ class Prompter:
 
                     self._flush_pending_input()
                     deadline = time.monotonic() + self.timeout
+                    if self.phone is not None:
+                        question = self.phone.ask(
+                            self._phone_view(prompt_request),
+                            ["once", "hour"] if hour_allowed else ["once"],
+                            deadline,
+                        )
+                        # Before the push: its failure is shown only for the
+                        # question that is open.
+                        self._question = question
+                        self.phone.notify(question, self._phone_failed)
                     attempts = 0
                     extensions = 0
 
@@ -260,18 +283,21 @@ class Prompter:
                         else:
                             key = self._read_answer(deadline, blink=True)
                         if key is _TIMEOUT:
-                            outcome = "timeout"
-                            return "timeout"
+                            # Or the phone has answered.
+                            outcome = self._settle(question, "timeout")
+                            if script is not None and outcome in ("once", "hour"):
+                                self._approved_scripts[script.path] = script.digest
+                            return outcome
                         if key is None:
-                            return "deny"
+                            return self._settle(question, "deny")
                         if choice is not None and not key.strip():
                             continue  # Enter pressed after the choice key.
                         candidate = key
                         key = self._choice(key)
                         if key == "n":
                             self._write_answer(candidate.strip())
-                            outcome = "deny"
-                            return "deny"
+                            outcome = self._settle(question, "deny")
+                            return outcome
                         if key == "v":
                             # Anyone who can type here can ask for this, so
                             # it needs no PIN and extends the time only a few
@@ -285,10 +311,14 @@ class Prompter:
                             if extensions < MAX_VIEW_EXTENSIONS:
                                 extensions += 1
                                 deadline = time.monotonic() + self.timeout
+                                if question is not None:
+                                    question.deadline = deadline
                             continue
                         problem = None
                         wrong_pin = False
-                        if key == "y" and choice != "once":
+                        if question is not None and key in ("y", "h"):
+                            problem = f"{PHONE_TEXT}. Here you can only deny."
+                        elif key == "y" and choice != "once":
                             choice = "once"
                             once_chosen = True
                         elif key == "y":
@@ -338,15 +368,35 @@ class Prompter:
                             line += f"  {self._pin_prompt(choice)}"
                         self._write_answer(line)
                 finally:
+                    on_phone = question is not None and question.on_phone
+                    if on_phone:
+                        request["answered_on"] = "phone"
                     with self._display_lock:
+                        self._question = None
                         if outcome is not None:
-                            self._write_outcome(outcome, request_number)
+                            self._write_outcome(outcome, request_number, on_phone)
                             if outcome == "bad_pin" and self.locked:
                                 self._write_locked_notice()
                         set_title(self.output, IDLE_TITLE)
                         self._last_question_ended_at = time.monotonic()
                         self._interaction_active = False
                         self._flush_pending_display()
+                    if question is not None:
+                        self.phone.finish(question)
+
+    @staticmethod
+    def _settle(question, decision):
+        """Return ``decision``, or the answer the phone gave before it."""
+        return decision if question is None else question.settle(decision)
+
+    def _phone_failed(self, question):
+        """Tell the owner that no message will reach the phone."""
+        with self._display_lock:
+            if self._question is not question or question.decision is not None:
+                return
+            line = status_line("!", _PHONE_FAILED, _YELLOW, self._color)
+            self.output.write(f"\n  {line}\n{DECISION_TEXT}")
+            self.output.flush()
 
     def _pin_prompt(self, choice):
         return paint_keys(_PIN_PROMPTS[choice], ("n",), self._color)
@@ -507,10 +557,12 @@ class Prompter:
                     self._interaction_active = False
                     self._flush_pending_display()
 
-    def _write_outcome(self, outcome, request_number):
+    def _write_outcome(self, outcome, request_number, on_phone=False):
         # Echo is off, so the owner's Enter did not move to a new line.
         text, code = _OUTCOMES[outcome]
         mark, text = text.split(" ", 1)
+        if on_phone:
+            text += " on the phone"
         line = status_line(mark, text, code, self._color)
         self.output.write(f"\n  #{request_number} {line}\n")
         self.output.flush()
@@ -890,6 +942,85 @@ class Prompter:
             for options in rows
         ]
 
+    def _phone_choice_lines(self):
+        """The keys left in the terminal when the answer comes from the phone."""
+        lines = self._choice_lines((_CHOICES[0], _VIEW_CHOICE))
+        if len(PHONE_TEXT) + 26 > self._width():
+            return [f"  {PHONE_TEXT}", *lines]
+        return [f"  {PHONE_TEXT}  {lines[0]}", *lines[1:]]
+
+    def _phone_view(self, request):
+        """Return the same question as plain data for the phone page.
+
+        ``main`` and ``details`` are rows of label, text and kind. The page
+        shows every row in full, above the buttons.
+        """
+        safe = self._safe_text
+        agent = safe(request.get("agent") or "An agent")
+        place = safe(request.get("place") or "")
+        count = len(request["env"])
+        action = f"asks to use {'a secret' if count == 1 else f'{count} secrets'}"
+        main = [
+            ["Secret", safe(reference), "mono secret"]
+            for reference in request["env"].values()
+        ]
+        command = self._safe_command_text(shlex.join(request["argv"]))
+        main.append(["Command", command, "mono"])
+        flags = self._script_flags(request)
+        if flags:
+            main.append(["Script", ", ".join(flags), "warn"])
+        if request.get("warning"):
+            main.append(["Warning", safe(request["warning"]), "warn"])
+        for name, value in self._unusual_env(request).items():
+            main.append(["Env", f"{safe(name)}={safe(value)}", "mono warn"])
+        main.append(["Reason", safe(request["why"]), ""])
+
+        parent = request["parent_cmdline"]
+        if not isinstance(parent, str):
+            parent = shlex.join(parent)
+        details = [
+            ["Parent", safe(parent)[:_MAX_PHONE_FIELD], "mono"],
+            ["Directory", safe(request["cwd"]), "mono"],
+            ["Executable", safe(request["exe"]), "mono"],
+        ]
+        for name, reference in request["env"].items():
+            details.append(["Variable", f"{safe(name)} = {safe(reference)}", "mono"])
+        for name, value in request.get("pass_env", {}).items():
+            details.append(["Env", f"{safe(name)}={safe(value)}", "mono"])
+        view = {
+            "title": f"{agent} [{place}] {action}" if place else f"{agent} {action}",
+            "agent": agent,
+            "place": place,
+            "action": action,
+            "root": bool(request.get("root")),
+            "main": main,
+            "details": details,
+            "script": "",
+        }
+        script = request.get("script")
+        if script is not None:
+            size = f"{len(script.content)} bytes, sha256 {script.digest[:12]}"
+            path = "the executable" if script.path == request["exe"] else safe(script.path)
+            details.append(["Script", f"{path}\n{size}", "mono"])
+            view["script"] = self._phone_script(script)
+        return view
+
+    def _phone_script(self, script):
+        lines = script.content.decode("utf-8", errors="replace").split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        shown = []
+        size = 0
+        for line in lines[:MAX_SCRIPT_ROWS]:
+            text = self._safe_text(line[:_MAX_PHONE_SCRIPT].replace("\t", "    "))
+            size += len(text) + 1
+            if size > _MAX_PHONE_SCRIPT:
+                break
+            shown.append(text)
+        if len(shown) < len(lines):
+            shown.insert(0, f"NOT SHOWN IN FULL: only {len(shown)} of {len(lines)} lines fit.\n")
+        return "\n".join(shown)
+
     def _flush_pending_input(self):
         fd = self.input.fileno()
         if os.isatty(fd):
@@ -913,6 +1044,7 @@ class Prompter:
             remaining = deadline - now
             if remaining <= 0:
                 return _TIMEOUT
+            question = self._question
             if blink is not None:
                 if now >= blink[0]:
                     with self._display_lock:
@@ -920,7 +1052,10 @@ class Prompter:
                     blink[0] = now + _BLINK_SECONDS
                     blink[1] += 1
                 remaining = min(remaining, blink[0] - now)
-            readable, _, _ = select.select([fd], [], [], remaining)
+            wake = [] if question is None else [question.wake_fd]
+            readable, _, _ = select.select([fd, *wake], [], [], remaining)
+            if wake and wake[0] in readable:
+                return _TIMEOUT  # The phone has answered: stop waiting here.
             if readable:
                 return os.read(fd, 1)
 
@@ -1000,7 +1135,10 @@ class Prompter:
         if self._hour_offered(request):
             choices += (_HOUR_CHOICE,)
         choices += (_VIEW_CHOICE,)
-        answer = ["", *self._choice_lines(choices), DECISION_TEXT]
+        if self.phone is None:
+            answer = ["", *self._choice_lines(choices), DECISION_TEXT]
+        else:
+            answer = ["", *self._phone_choice_lines(), DECISION_TEXT]
 
         blocks = [
             self._main_lines(request),

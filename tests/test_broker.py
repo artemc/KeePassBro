@@ -1942,7 +1942,7 @@ class AgentCommandTests(unittest.TestCase):
             patch("sys.stderr", stderr),
         ):
             try:
-                cli._agent_child(str(self.db))
+                cli._agent_child(cli._parser().parse_args(["agent", "--db", str(self.db)]))
             except RuntimeError as error:
                 child_error = error
             else:

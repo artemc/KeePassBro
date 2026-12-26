@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y python3-pykeepass
+        run: sudo apt-get update && sudo apt-get install -y python3-pykeepass python3-fido2 python3-http-ece python3-py-vapid
       - name: Test
         run: make test PYTHON=/usr/bin/python3
       - name: Build

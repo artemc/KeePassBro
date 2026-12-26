@@ -16,7 +16,7 @@ class PlaceTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(os.path.realpath(temporary.name))
-        self.project = self.root / "servernaya"
+        self.project = self.root / "shop"
         self.project.mkdir()
 
     def _git(self, *arguments):
@@ -34,12 +34,12 @@ class PlaceTests(unittest.TestCase):
         self._git("commit", "--allow-empty", "-m", "first")
         inner = self.project / "a" / "b"
         inner.mkdir(parents=True)
-        self.assertEqual(origin.place(inner), "servernaya/main")
+        self.assertEqual(origin.place(inner), "shop/main")
         tree = self.root / "some-tree"
         self._git("worktree", "add", "-b", "team/fix-dns", str(tree))
-        self.assertEqual(origin.place(tree), "servernaya/team/fix-dns")
+        self.assertEqual(origin.place(tree), "shop/team/fix-dns")
         self._git("checkout", "--detach")
-        self.assertRegex(origin.place(self.project), r"^servernaya/[0-9a-f]{7}$")
+        self.assertRegex(origin.place(self.project), r"^shop/[0-9a-f]{7}$")
 
     def test_outside_git_the_directory_is_shown(self):
         self.assertEqual(origin.place(self.project), str(self.project))

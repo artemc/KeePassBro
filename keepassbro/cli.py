@@ -65,6 +65,12 @@ def _timeout_value(value):
     return int(timeout) if timeout.is_integer() else timeout
 
 
+def _port_value(value):
+    if not value.isdecimal() or not 1024 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1024 and 65535")
+    return int(value)
+
+
 def _parser():
     parser = argparse.ArgumentParser(prog="keepassbro")
     parser.add_argument("--version", action="version", version=f"keepassbro {__version__}")
@@ -78,6 +84,30 @@ def _parser():
         help=(
             "let agents hide issued secrets in other text (keepassbro scrub); "
             "this also lets them test guesses of those secrets"
+        ),
+    )
+
+    answers = agent.add_mutually_exclusive_group()
+    answers.add_argument(
+        "--phone",
+        metavar="URL",
+        help=(
+            "connect a phone that will allow requests instead of the PIN; URL is "
+            "the HTTPS address of the page, needed only once"
+        ),
+    )
+    answers.add_argument(
+        "--pin",
+        action="store_true",
+        help="allow with a PIN in this terminal even if a phone is connected",
+    )
+    agent.add_argument(
+        "--phone-port",
+        type=_port_value,
+        metavar="PORT",
+        help=(
+            "with --phone: local port of the page, where the HTTPS proxy sends "
+            "its requests (default: 8377)"
         ),
     )
 
@@ -227,6 +257,66 @@ def _choose_pin():
     raise RuntimeError("PIN not set")
 
 
+def _saved_phone(password, options):
+    """Return the connected ``Phone`` or, with --phone, one to connect.
+
+    None means that approvals use the PIN. Raises if a phone is needed but
+    cannot be used: falling back to the PIN without a word would let an agent
+    choose the weaker way by damaging a file.
+    """
+    if options.pin:
+        return None
+    path = _phone_state_path()
+    if options.phone is None and not path.exists():
+        return None
+    try:
+        from keepassbro.phone import Phone, Store
+    except ImportError:
+        raise RuntimeError(
+            "the phone needs: sudo apt install python3-fido2 python3-http-ece "
+            "python3-py-vapid (or use --pin)"
+        ) from None
+    store = Store(path, password)
+    if options.phone is None:
+        return Phone(store, store.load())
+    return Phone(store, url=options.phone, port=options.phone_port)
+
+
+def _phone_state_path():
+    """The same as ``phone.default_state_path``, without its libraries."""
+    configured = os.environ.get("KEEPASSBRO_PHONE")
+    return Path(configured or "~/.local/state/keepassbro/phone.json").expanduser()
+
+
+def _connect_phone(phone, verify_password):
+    """Wait for the owner's phone and connect it after the master password."""
+    while not phone.connected:
+        _status("\u2022", f"Open {phone.url} on your phone", term.CYAN)
+        code = None
+        while code is None:
+            code = phone.wait_candidate(timeout=1)
+        color = term.use_color(sys.stderr)
+        print(
+            f"\n  A phone asks to connect. Code: {term.paint(code, term.BOLD, color)}\n"
+            "  Same code on your phone? Type the master password to connect,",
+            file=sys.stderr,
+            flush=True,
+        )
+        for attempt in range(1, _PASSWORD_ATTEMPTS + 1):
+            password = _read_hidden_line("  Enter to refuse: ")
+            if password == "":
+                break
+            if password is not None and verify_password(password):
+                phone.accept()
+                break
+            left = _PASSWORD_ATTEMPTS - attempt
+            _status("\u2717", f"Wrong master password ({left} attempts left)", term.RED)
+        password = None
+        if not phone.connected:
+            phone.refuse()
+            _status("\u2717", "Phone refused", term.RED)
+
+
 def _open_vault(database, password):
     """Open a vault from the bytes of a KeePass file."""
     from pykeepass import PyKeePass
@@ -261,7 +351,7 @@ def _status(mark, text, code, keys=()):
     print(term.status_line(mark, text, code, color), file=sys.stderr, flush=True)
 
 
-def _run_agent(database_path, scrub=False):
+def _run_agent(options):
     from keepassbro.harden import harden_process, set_parent_death_signal
 
     harden_process()
@@ -348,7 +438,7 @@ def _run_agent(database_path, scrub=False):
         # or after a timeout must not stay in the terminal history that an
         # agent can read.
         with term.hidden_input(sys.stdin):
-            _agent_child(database_path, scrub)
+            _agent_child(options)
         exit_code = 0
     except _AgentSignalExit as stop:
         # Set first: printing fails if the terminal window is closed.
@@ -369,7 +459,7 @@ def _run_agent(database_path, scrub=False):
         os._exit(exit_code)
 
 
-def _agent_child(database_path, scrub=False):
+def _agent_child(options):
     try:
         with open("/proc/self/status", encoding="ascii") as status_file:
             tracer_line = next(
@@ -393,7 +483,7 @@ def _agent_child(database_path, scrub=False):
     from keepassbro.prompt import IDLE_KEYS, IDLE_TEXT, IDLE_TITLE, Prompter
     from keepassbro.vault import ONCE_TAG
 
-    path = Path(database_path).expanduser()
+    path = Path(options.db).expanduser()
     if not path.is_file():
         raise RuntimeError(f"database not found: {path}")
     # Read once: the vault and the `u` command must use the same content.
@@ -421,6 +511,7 @@ def _agent_child(database_path, scrub=False):
     else:
         raise RuntimeError("too many wrong passwords")
 
+    phone = _saved_phone(password, options)
     # PyKeePass keeps its own copy of the password inside the vault, so this
     # only avoids a second one; `u` opens the same bytes with a typed password.
     password = None
@@ -440,12 +531,23 @@ def _agent_child(database_path, scrub=False):
             term.YELLOW,
         )
 
-    pin = _choose_pin()
-    prompter = Prompter(input=sys.stdin, output=sys.stderr, pin=pin)
+    verify_password = _password_checker(database)
+    pin = None
+    connected_now = False
+    if phone is None:
+        pin = _choose_pin()
+    else:
+        phone.start()
+        connected_now = not phone.connected
+        _connect_phone(phone, verify_password)
+        _status("\u2713", "Phone connected", term.GREEN)
+    prompter = Prompter(input=sys.stdin, output=sys.stderr, pin=pin, phone=phone)
     term.set_title(sys.stderr, IDLE_TITLE)
     grants = Grants()
     log_path = default_log_path()
     audit = Audit(log_path)
+    if connected_now:
+        audit.write(event="phone_connected")
 
     def ready(socket_path):
         _status("\u2713", f"Listening on {socket_path}", term.GREEN)
@@ -460,7 +562,7 @@ def _agent_child(database_path, scrub=False):
             grants,
             log_path,
             sys.stderr,
-            verify_password=_password_checker(database),
+            verify_password=verify_password,
             audit=audit,
         ).start()
 
@@ -471,7 +573,7 @@ def _agent_child(database_path, scrub=False):
             grants=grants,
             audit=audit,
             on_ready=ready,
-            scrub=scrub,
+            scrub=options.scrub,
         )
     except KeyboardInterrupt:
         print(file=sys.stderr)
@@ -759,8 +861,10 @@ def main(argv=None):
         if args is None:
             return 0
     if args.command == "agent":
+        if args.phone_port is not None and args.phone is None:
+            _parser().error("--phone-port needs --phone")
         try:
-            agent_status = _run_agent(args.db, args.scrub)
+            agent_status = _run_agent(args)
         except KeyboardInterrupt:
             return 0
         except Exception as error:

@@ -183,16 +183,16 @@ class HardenProcessTests(unittest.TestCase):
                     cli._run_agent("unused/test.kdbx")
             return requested.exception.code, stderr.getvalue()
 
-        def returns(_database_path, _scrub):
+        def returns(_database_path):
             return None
 
-        def interrupts(_database_path, _scrub):
+        def interrupts(_database_path):
             raise KeyboardInterrupt
 
-        def fails(_database_path, _scrub):
+        def fails(_database_path):
             raise BaseException("child failure")
 
-        def receives_term(_database_path, _scrub):
+        def receives_term(_database_path):
             handlers[signal.SIGTERM](signal.SIGTERM, None)
 
         self.assertEqual(invoke_child(returns)[0], 0)
@@ -213,7 +213,7 @@ class HardenProcessTests(unittest.TestCase):
             "import os, sys\n"
             "from keepassbro import cli\n"
             "marker, mode = sys.argv[1:]\n"
-            "def child(_database_path, _scrub):\n"
+            "def child(_database_path):\n"
             "    with open(marker, 'a', encoding='ascii') as output:\n"
             "        output.write('child:' + str(os.getpid()) + '\\n')\n"
             "    if mode == 'error':\n"
@@ -323,7 +323,7 @@ class HardenProcessTests(unittest.TestCase):
                 RuntimeError,
                 "^a debugger is attached to the broker - not started$",
             ):
-                cli._agent_child("/unused/test.kdbx")
+                cli._agent_child(cli._parser().parse_args(["agent", "--db", "/unused/test.kdbx"]))
 
     def _assert_proc_access(self, pid, address, protected):
         for entry in ("mem", "environ", "maps"):

@@ -70,7 +70,7 @@ class AgentStopTests(AgentTerminalCase):
             "from keepassbro import cli\n"
             "def term():\n"
             "    os.kill(os.getpid(), signal.SIGTERM)\n"
-            "def child(_database, _scrub):\n"
+            "def child(_database):\n"
             f"{textwrap.indent(textwrap.dedent(body), '    ')}\n"
             "cli._agent_child = child\n"
             "sys.exit(cli._run_agent('unused'))\n",

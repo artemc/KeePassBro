@@ -75,6 +75,7 @@ class IsolatedBroker:
                 {
                     "KEEPASSBRO_SOCK": str(self.socket_path),
                     "KEEPASSBRO_LOG": str(self.log_path),
+                    "KEEPASSBRO_PHONE": str(self.log_path) + ".phone",
                     "PYTHONPATH": str(self.repo),
                     "NO_COLOR": "1",
                 }
