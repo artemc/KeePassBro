@@ -68,8 +68,6 @@ _CHOICES = (("n", "deny"), ("y", "allow once"))
 _HOUR_CHOICE = ("h", "allow for 1 hour")
 _VIEW_CHOICE = ("v", "details")
 
-PHONE_TEXT = "Allow on your phone"
-_PHONE_FAILED = "Phone not notified. Open the page on your phone."
 
 _OUTCOMES = {
     "deny": ("\u2717 denied", _RED),
@@ -156,9 +154,9 @@ class Prompter:
     The typed PIN is never written to the output, a log or an exception.
 
     With ``phone`` (a connected ``keepassbro.phone.Phone``) each question is
-    also open on the phone, and only the phone can allow: the terminal can deny
+    also open on its devices, and only they can allow: the terminal can deny
     and show details. The first answer counts. ``ask`` then sets
-    ``answered_on`` in ``request`` if the answer came from the phone.
+    ``answered_on`` in ``request`` to the name of the device that answered.
     """
 
     def __init__(self, input, output, timeout=120, pin=None, phone=None):
@@ -317,7 +315,7 @@ class Prompter:
                         problem = None
                         wrong_pin = False
                         if question is not None and key in ("y", "h"):
-                            problem = f"{PHONE_TEXT}. Here you can only deny."
+                            problem = f"{self.phone.allow_text()}. Here you can only deny."
                         elif key == "y" and choice != "once":
                             choice = "once"
                             once_chosen = True
@@ -368,13 +366,13 @@ class Prompter:
                             line += f"  {self._pin_prompt(choice)}"
                         self._write_answer(line)
                 finally:
-                    on_phone = question is not None and question.on_phone
-                    if on_phone:
-                        request["answered_on"] = "phone"
+                    device = None if question is None else question.device
+                    if device:
+                        request["answered_on"] = device
                     with self._display_lock:
                         self._question = None
                         if outcome is not None:
-                            self._write_outcome(outcome, request_number, on_phone)
+                            self._write_outcome(outcome, request_number, device)
                             if outcome == "bad_pin" and self.locked:
                                 self._write_locked_notice()
                         set_title(self.output, IDLE_TITLE)
@@ -389,12 +387,13 @@ class Prompter:
         """Return ``decision``, or the answer the phone gave before it."""
         return decision if question is None else question.settle(decision)
 
-    def _phone_failed(self, question):
-        """Tell the owner that no message will reach the phone."""
+    def _phone_failed(self, question, name):
+        """Tell the owner that no message will reach the device."""
         with self._display_lock:
             if self._question is not question or question.decision is not None:
                 return
-            line = status_line("!", _PHONE_FAILED, _YELLOW, self._color)
+            text = f"{name} not notified. Open the page on it."
+            line = status_line("!", text, _YELLOW, self._color)
             self.output.write(f"\n  {line}\n{DECISION_TEXT}")
             self.output.flush()
 
@@ -457,6 +456,13 @@ class Prompter:
         if line is _TIMEOUT:
             return None
         return line
+
+    def line_typed(self, timeout):
+        """Wait for Enter; call only from an ``idle_command`` handler."""
+        if not select.select([self.input.fileno()], [], [], timeout)[0]:
+            return False
+        self._read_answer(time.monotonic() + _LINE_SECONDS)
+        return True
 
     def notify_granted(self, request):
         """Show one dim line for a run approved by an existing hour grant."""
@@ -557,12 +563,12 @@ class Prompter:
                     self._interaction_active = False
                     self._flush_pending_display()
 
-    def _write_outcome(self, outcome, request_number, on_phone=False):
+    def _write_outcome(self, outcome, request_number, device=None):
         # Echo is off, so the owner's Enter did not move to a new line.
         text, code = _OUTCOMES[outcome]
         mark, text = text.split(" ", 1)
-        if on_phone:
-            text += " on the phone"
+        if device:
+            text += f" on {device}"
         line = status_line(mark, text, code, self._color)
         self.output.write(f"\n  #{request_number} {line}\n")
         self.output.flush()
@@ -945,9 +951,10 @@ class Prompter:
     def _phone_choice_lines(self):
         """The keys left in the terminal when the answer comes from the phone."""
         lines = self._choice_lines((_CHOICES[0], _VIEW_CHOICE))
-        if len(PHONE_TEXT) + 26 > self._width():
-            return [f"  {PHONE_TEXT}", *lines]
-        return [f"  {PHONE_TEXT}  {lines[0]}", *lines[1:]]
+        text = self.phone.allow_text()
+        if len(text) + 26 > self._width():
+            return [f"  {text}", *lines]
+        return [f"  {text}  {lines[0]}", *lines[1:]]
 
     def _phone_view(self, request):
         """Return the same question as plain data for the phone page.

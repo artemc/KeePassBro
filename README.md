@@ -27,6 +27,10 @@ the phone at once, and you allow it with your fingerprint instead of the PIN:
 
 ![The same request in the terminal and on the phone](docs/phone.png)
 
+Or [a Mac](#allow-on-a-mac), with Touch ID:
+
+![A notification and the window with the request on a Mac, next to the terminal](docs/mac.png)
+
 ## How it works
 
 - `keepassbro agent` runs in the owner's terminal, unlocks the KeePass database,
@@ -202,10 +206,20 @@ keepassbro agent --db ~/secrets.kdbx --phone https://keys.example.com/
 
 Open the address on the phone and press `Connect this phone`. If the terminal
 shows the same code as the phone, type the master password. From then on start
-the broker as usual, without `--phone`. Running it with `--phone` again
-connects another phone instead. `--phone-port` changes the local port 8377.
+the broker as usual, without `--phone`. `--phone-port` changes the local port
+8377.
 
-If the phone is lost or out of reach, start the broker with `--pin`.
+More devices, up to 5, can be connected while the broker runs, for example a
+Mac with Touch ID: type `a` in its terminal and open the same address on the new
+device. Each request goes to all of them and the first answer counts. `d` lists
+the devices and disconnects one.
+
+The notification has two buttons. `Deny` answers at once; `Allow once` opens the
+request and asks for the fingerprint right away.
+
+If a device is lost, disconnect it with `d`. If it was the only one, start the
+broker with `--pin`, or with `--phone` again: that forgets all devices and
+connects a new one.
 
 What passes where:
 
@@ -214,9 +228,39 @@ What passes where:
   asks, not the secret or the command.
 - The command, the names of the secrets and the answer pass only between the
   phone and the broker. Secret values are never sent to the phone.
-- The key that signs the answer stays in the phone. The broker keeps its public
+- The key that signs the answer stays in the device. The broker keeps its public
   half in `~/.local/state/keepassbro/phone.json`, encrypted with the master
-  password, so that an agent cannot connect a phone of its own.
+  password, so that an agent cannot connect a device of its own.
+
+### Allow on a Mac
+
+You need Chrome and Touch ID, and a broker set up as [for a phone](#allow-on-a-phone).
+
+1. Open the address in Chrome and install the page as an app: the menu, `Cast,
+   save and share`, `Install page as app`.
+2. Type `a` in the terminal of the broker. In the window of the app, not in a
+   tab, press `Connect this Mac`, compare the codes and type the master password.
+3. Minimize the window and leave it open. To have it after a restart, add the
+   app to `System Settings`, `General`, `Login Items`.
+
+Each request opens in a small window that closes itself after your answer. The
+buttons of the notification are under `More`, shown when you point at it.
+
+### Problems with notifications and fingerprints
+
+Seen with Chrome 159 on a Mac. After an update restart the broker, then open the
+page once on each device so that it takes the new version.
+
+| What you see | Why | What to do |
+| ------------ | --- | ---------- |
+| Mac: no notification at all | macOS blocks it | In `System Settings`, `Notifications`, allow `Google Chrome` and, if listed, `KeePassBro`. Turn off Focus. While the screen is shared or mirrored macOS may hide notifications |
+| Mac: the notification comes only when you open KeePassBro | its window was closed. Seen with the Chrome flag below on; without it notifications came with the window closed too | Minimize the window instead of closing it |
+| Mac: a QR code or `No passkeys available` instead of Touch ID | the key was made in a tab. Chrome cannot use keys from iCloud Keychain in the window of an installed app | Disconnect the Mac with `d`, then connect it again from the window of the app |
+| Mac: the notification has the icon of Chrome | Chrome gives installed apps their own icon only when a flag is on; it was off in our Chrome 159 | Set `chrome://flags/#enable-mac-pwas-notification-attribution` to `Enabled`, quit Chrome with Cmd+Q, start it and allow notifications for `KeePassBro` when macOS asks |
+| Mac: the notification says only `Notification` | macOS hides the text | `System Settings`, `Notifications`, `Show previews`: `Always` |
+| Mac: the notification disappears too soon | the style is `Temporary` | Choose `Persistent` for `KeePassBro` in the same settings (needs the flag above) |
+| Mac: a click on the notification does nothing | versions before 0.7.0 asked Chrome to keep it on the screen, and then clicks were lost | Update, and remove old notifications from Notification Center |
+| `Cannot reach KeePassBro` | the broker is stopped, or the device is not at home or on the VPN | Start the broker, check the network. The terminal can still deny |
 
 ### Commands of the agent
 

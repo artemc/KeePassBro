@@ -93,7 +93,8 @@ def _parser():
         metavar="URL",
         help=(
             "connect a phone that will allow requests instead of the PIN; URL is "
-            "the HTTPS address of the page, needed only once"
+            "the HTTPS address of the page, needed only once. Used again, it "
+            "forgets the devices connected before"
         ),
     )
     answers.add_argument(
@@ -288,33 +289,32 @@ def _phone_state_path():
     return Path(configured or "~/.local/state/keepassbro/phone.json").expanduser()
 
 
-def _connect_phone(phone, verify_password):
-    """Wait for the owner's phone and connect it after the master password."""
-    while not phone.connected:
+def _connect_first_device(phone, verify_password):
+    """Wait until the owner connects a device; return its name."""
+    from keepassbro.pairing import confirm_device
+
+    def read_password(prompt):
+        # None is a line that is not text: a wrong password, not a refusal.
+        line = _read_hidden_line(prompt)
+        return "\0" if line is None else line
+
+    phone.begin_pairing()
+    name = None
+    while name is None:
         _status("\u2022", f"Open {phone.url} on your phone", term.CYAN)
-        code = None
-        while code is None:
-            code = phone.wait_candidate(timeout=1)
-        color = term.use_color(sys.stderr)
-        print(
-            f"\n  A phone asks to connect. Code: {term.paint(code, term.BOLD, color)}\n"
-            "  Same code on your phone? Type the master password to connect,",
-            file=sys.stderr,
-            flush=True,
+        candidate = None
+        while candidate is None:
+            candidate = phone.wait_candidate(timeout=1)
+        name = confirm_device(
+            phone,
+            candidate,
+            verify_password,
+            read_password,
+            lambda text: print(text, file=sys.stderr, flush=True),
+            term.use_color(sys.stderr),
         )
-        for attempt in range(1, _PASSWORD_ATTEMPTS + 1):
-            password = _read_hidden_line("  Enter to refuse: ")
-            if password == "":
-                break
-            if password is not None and verify_password(password):
-                phone.accept()
-                break
-            left = _PASSWORD_ATTEMPTS - attempt
-            _status("\u2717", f"Wrong master password ({left} attempts left)", term.RED)
-        password = None
-        if not phone.connected:
-            phone.refuse()
-            _status("\u2717", "Phone refused", term.RED)
+    phone.end_pairing()
+    return name
 
 
 def _open_vault(database, password):
@@ -533,21 +533,24 @@ def _agent_child(options):
 
     verify_password = _password_checker(database)
     pin = None
-    connected_now = False
+    connected_now = None
     if phone is None:
         pin = _choose_pin()
     else:
         phone.start()
-        connected_now = not phone.connected
-        _connect_phone(phone, verify_password)
-        _status("\u2713", "Phone connected", term.GREEN)
+        if phone.connected:
+            names = phone.names()
+            what = "Device" if len(names) == 1 else "Devices"
+            _status("\u2713", f"{what} connected: {', '.join(names)}", term.GREEN)
+        else:
+            connected_now = _connect_first_device(phone, verify_password)
     prompter = Prompter(input=sys.stdin, output=sys.stderr, pin=pin, phone=phone)
     term.set_title(sys.stderr, IDLE_TITLE)
     grants = Grants()
     log_path = default_log_path()
     audit = Audit(log_path)
     if connected_now:
-        audit.write(event="phone_connected")
+        audit.write(event="device_connected", device=connected_now)
 
     def ready(socket_path):
         _status("\u2713", f"Listening on {socket_path}", term.GREEN)

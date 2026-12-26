@@ -1,15 +1,16 @@
-"""Allow requests on the owner's phone: a push message, a page and a passkey.
+"""Allow requests on the owner's devices: a push message, a page and a passkey.
 
 The broker serves the page itself on 127.0.0.1, behind the owner's HTTPS proxy.
 A push message only calls the owner; it says which project asks, never the
 secret or the command. The answer comes from the page and is signed by a key
-that stays in the phone and works only after its fingerprint or face check.
+that stays in the device and works only after its fingerprint or face check.
 
 Needs python3-fido2, python3-http-ece and python3-py-vapid; importing this
 module without them raises ImportError.
 """
 
 import base64
+from datetime import datetime
 import hashlib
 import hmac
 from http.cookies import CookieError, SimpleCookie
@@ -51,6 +52,18 @@ _SOCKET_SECONDS = 15
 _PUSH_SECONDS = 10
 _MAX_PENDING = 10
 _MAX_RESULTS = 50
+MAX_DEVICES = 5
+# Mark in the User-Agent header -> name, with an article, and as "your ...".
+# Order matters: Android also says Linux. A hint for the owner, not a check.
+_DEVICES = (
+    ("iPhone", "iPhone", "An iPhone", "phone"),
+    ("iPad", "iPad", "An iPad", "iPad"),
+    ("Android", "Android", "An Android phone", "phone"),
+    ("Macintosh", "Mac", "A Mac", "Mac"),
+    ("Windows", "Windows", "A Windows computer", "computer"),
+    ("Linux", "Linux", "A Linux computer", "computer"),
+)
+_UNKNOWN_DEVICE = ("", "Phone", "A device", "phone")
 # Browsers get push addresses only from these; nothing else is contacted.
 _PUSH_HOSTS = (
     "fcm.googleapis.com",
@@ -81,6 +94,30 @@ def _decode(text):
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+def _device_kind(user_agent):
+    return next(
+        (kind for kind in _DEVICES if kind[0] in (user_agent or "")), _UNKNOWN_DEVICE
+    )
+
+
+def _noun(name):
+    """Return what follows "your" for a device name such as ``Android 2``."""
+    return next(
+        (kind[3] for kind in _DEVICES if name.split(" ")[0] == kind[1]),
+        _UNKNOWN_DEVICE[3],
+    )
+
+
+def _with_devices(data):
+    """Bring the data of 0.6.0, which knew one phone, to a list of devices."""
+    if "devices" in data:
+        return data
+    device = {name: data[name] for name in ("credential", "push", "cookie")}
+    device |= {"id": secrets.token_urlsafe(6), "name": None, "since": ""}
+    kept = {name: data[name] for name in ("url", "port", "vapid")}
+    return kept | {"devices": [device]}
+
+
 def page_address(url):
     """Return ``url`` ending with a slash, or raise PhoneError.
 
@@ -107,10 +144,10 @@ def page_address(url):
 
 
 class Store:
-    """The connected phone, in a file encrypted with the master password.
+    """The connected devices, in a file encrypted with the master password.
 
     An agent can read and replace files of the same user. Encryption keeps it
-    from adding a phone of its own and from sending push messages as us.
+    from adding a device of its own and from sending push messages as us.
     """
 
     def __init__(self, path, password):
@@ -168,18 +205,18 @@ class Store:
 
 
 class Question:
-    """One question open on the phone and in the terminal; the first answer wins."""
+    """One question open on the devices and in the terminal; the first answer wins."""
 
     def __init__(self, view, choices, deadline):
         self.id = secrets.token_urlsafe(12)
         self.view = view
         self.choices = choices
         self.deadline = deadline
-        self.on_phone = False
-        self.challenge = None
+        self.device = None  # Name of the device that has answered.
+        self.challenges = {}  # Device id -> choice and signature state.
         self._decision = None
         self._lock = threading.Lock()
-        # Readable once the phone has answered, to wake the terminal reader.
+        # Readable once a device has answered, to wake the terminal reader.
         self.wake_fd, self._wake_write = os.pipe()
 
     @property
@@ -187,15 +224,15 @@ class Question:
         with self._lock:
             return self._decision
 
-    def settle(self, decision, on_phone=False):
+    def settle(self, decision, device=None):
         """Record ``decision`` if there is none yet; return the one that counts."""
         with self._lock:
-            if on_phone and self._decision is None and time.monotonic() >= self.deadline:
+            if device and self._decision is None and time.monotonic() >= self.deadline:
                 return "timeout"
             if self._decision is None:
                 self._decision = decision
-                self.on_phone = on_phone
-                if on_phone:
+                self.device = device
+                if device:
                     os.write(self._wake_write, b"!")
             return self._decision
 
@@ -274,16 +311,18 @@ def _new_vapid_key():
 
 
 class Phone:
-    """The page server and the one connected phone.
+    """The page server and the connected devices, a phone or others.
 
-    ``data`` is what ``Store.load`` returned, or None to connect a phone:
-    the first phone that registers a key becomes the candidate, shows a code,
-    and counts only after ``accept``.
+    ``data`` is what ``Store.load`` returned, or None to start with no device.
+    Between ``begin_pairing`` and ``end_pairing`` the first new device that
+    registers a key becomes the candidate, shows a code, and counts only after
+    ``accept``.
     """
 
     def __init__(self, store, data=None, url=None, port=None):
         self._store = store
-        self._data = data
+        self._data = _with_devices(data) if data else None
+        self._pairing = False
         self.url = page_address(data["url"] if data else url)
         self.port = data["port"] if data else port or DEFAULT_PORT
         parts = urlsplit(self.url)
@@ -325,26 +364,87 @@ class Phone:
         with self._lock:
             return self._data is not None
 
+    def names(self):
+        """Return the names of the devices, all different."""
+        with self._lock:
+            names = []
+            for device in self._data["devices"] if self._data else ():
+                name = base = device["name"] or _UNKNOWN_DEVICE[1]
+                number = 1
+                while name in names:
+                    number += 1
+                    name = f"{base} {number}"
+                names.append(name)
+            return names
+
+    def devices(self):
+        """Return ``(id, name, date of connection)`` of each device."""
+        with self._lock:
+            return [
+                (device["id"], name, device["since"])
+                for device, name in zip(self._data["devices"], self.names())
+            ]
+
+    def allow_text(self):
+        nouns = list(dict.fromkeys(_noun(name) for name in self.names()))
+        if len(nouns) > 1:
+            nouns = [", ".join(nouns[:-1]) + " or " + nouns[-1]]
+        return f"Allow on your {nouns[0]}"
+
+    def begin_pairing(self):
+        with self._lock:
+            self.refuse()
+            self._pairing = True
+
+    def end_pairing(self):
+        with self._lock:
+            self.refuse()
+            self._pairing = False
+
     def wait_candidate(self, timeout=None):
-        """Wait for a phone that asks to connect; return its code or None."""
+        """Wait for a new device; return its code and two names for it, or None."""
         if not self._candidate_ready.wait(timeout):
             return None
         with self._lock:
-            return self._candidate["code"]
+            _mark, _name, article, noun = self._candidate["kind"]
+            return self._candidate["code"], article, noun
 
     def accept(self):
-        """Connect the candidate instead of any phone connected before."""
+        """Connect the candidate along with the devices known; return its name."""
         with self._lock:
-            data = {
-                "url": self.url,
-                "port": self.port,
-                "vapid": self._vapid,
-                **{name: self._candidate[name] for name in ("credential", "push", "cookie")},
+            device = {name: self._candidate[name] for name in ("credential", "push", "cookie")}
+            device |= {
+                "id": secrets.token_urlsafe(6),
+                "name": self._candidate["kind"][1],
+                "since": datetime.now().strftime("%m-%d"),
             }
-            self._store.save(data)
-            self._data = data
-            self._candidate = None
-            self._registrations.clear()
+            # The same browser connected again takes its former place.
+            others = [
+                known
+                for known in (self._data["devices"] if self._data else ())
+                if known["push"]["endpoint"] != device["push"]["endpoint"]
+            ]
+            self._save_devices([*others, device])
+            self.refuse()
+            return self.names()[-1]
+
+    def disconnect(self, device_id):
+        """Forget a device; the last one stays, or nothing could allow."""
+        with self._lock:
+            left = [d for d in self._data["devices"] if d["id"] != device_id]
+            if not left:
+                raise PhoneError("the only device cannot be disconnected")
+            self._save_devices(left)
+
+    def _save_devices(self, devices):
+        data = {
+            "url": self.url,
+            "port": self.port,
+            "vapid": self._vapid,
+            "devices": devices,
+        }
+        self._store.save(data)
+        self._data = data
 
     def refuse(self):
         with self._lock:
@@ -353,29 +453,33 @@ class Phone:
             self._candidate_ready.clear()
 
     def ask(self, view, choices, deadline):
-        """Open a question on the phone page."""
+        """Open a question on the page of every device."""
         question = Question(view, choices, deadline)
         with self._lock:
             self._question = question
         return question
 
     def notify(self, question, on_push_failure):
-        """Send the push for an open question in the background."""
+        """Send the push to each device in the background.
+
+        ``on_push_failure(question, name)`` is called for each that fails.
+        """
         with self._lock:
-            push = self._data["push"]
+            targets = list(zip(self.names(), (d["push"] for d in self._data["devices"])))
         message = {"id": question.id, "text": question.view["title"]}
         seconds = question.deadline - time.monotonic()
 
-        def send():
+        def send(name, push):
             try:
                 _send_push(push, self._vapid, message, seconds)
             except Exception:
-                on_push_failure(question)
+                on_push_failure(question, name)
 
-        threading.Thread(target=send, daemon=True).start()
+        for target in targets:
+            threading.Thread(target=send, args=target, daemon=True).start()
 
     def finish(self, question):
-        """Take the question off the phone; its result stays known for a while."""
+        """Take the question off the page; its result stays known for a while."""
         question.close()
         with self._lock:
             if self._question is question:
@@ -386,17 +490,30 @@ class Phone:
 
     # The page's side. Each method returns the JSON for the page.
 
-    def _knows(self, cookie, holder):
+    @staticmethod
+    def _knows(cookie, holder):
         digest = hashlib.sha256((cookie or "").encode("utf-8")).hexdigest()
         return holder is not None and hmac.compare_digest(digest, holder["cookie"])
 
-    def _require_phone(self, cookie):
-        if not self._knows(cookie, self._data):
-            raise _Refused(403, "This phone is not connected.")
+    def _device(self, cookie):
+        for device in self._data["devices"] if self._data else ():
+            if self._knows(cookie, device):
+                return device
+        return None
 
-    def page_state(self, cookie):
+    def _require_device(self, cookie):
+        device = self._device(cookie)
+        if device is None:
+            raise _Refused(403, "This device is not connected.")
+        return device
+
+    def _name(self, device):
+        return self.names()[self._data["devices"].index(device)]
+
+    def page_state(self, cookie, user_agent=None):
+        noun = _device_kind(user_agent)[3]
         with self._lock:
-            if self._knows(cookie, self._data):
+            if self._device(cookie):
                 question = self._question
                 waiting = question is not None and question.state() == "waiting"
                 return {
@@ -404,21 +521,21 @@ class Phone:
                     "push_key": self._push_key(),
                     "waiting": question.id if waiting else None,
                 }
-            if self._data is not None:
-                return {"phase": "stranger"}
+            if not self._pairing:
+                return {"phase": "stranger", "device": noun}
             if self._knows(cookie, self._candidate):
-                return {"phase": "confirm", "code": self._candidate["code"]}
-            return {"phase": "pair", "push_key": self._push_key()}
+                return {"phase": "confirm", "device": noun, "code": self._candidate["code"]}
+            return {"phase": "pair", "device": noun, "push_key": self._push_key()}
 
     def _push_key(self):
         public = Vapid02.from_raw(self._vapid.encode("ascii")).public_key
         return _encode(public.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint))
 
     def _require_pairing(self):
-        if self._data is not None:
-            raise _Refused(403, "This broker is not connecting phones now.")
+        if not self._pairing:
+            raise _Refused(403, "The broker is not connecting devices now.")
         if self._candidate is not None:
-            raise _Refused(409, "Another phone is connecting. Refuse it in the terminal first.")
+            raise _Refused(409, "Another device is connecting. Refuse it in the terminal first.")
 
     def pair_begin(self):
         with self._lock:
@@ -427,7 +544,7 @@ class Phone:
                 PublicKeyCredentialUserEntity(
                     id=b"owner", name="KeePassBro", display_name="KeePassBro"
                 ),
-                # Not a synced passkey: the key stays in this phone. Chrome on
+                # Not a synced passkey: the key stays in the device. Chrome on
                 # Android also fails to save the other kind on some phones.
                 resident_key_requirement="discouraged",
                 user_verification="required",
@@ -439,8 +556,8 @@ class Phone:
                 del self._registrations[next(iter(self._registrations))]
             return {"token": token, "options": dict(options)}
 
-    def pair_finish(self, body):
-        """Return the page's answer and the cookie that the phone keeps."""
+    def pair_finish(self, body, user_agent=None):
+        """Return the page's answer and the cookie that the device keeps."""
         with self._lock:
             self._require_pairing()
             state = self._registrations.pop(body.get("token"), None)
@@ -456,24 +573,28 @@ class Phone:
                 "push": push,
                 "cookie": hashlib.sha256(cookie.encode("ascii")).hexdigest(),
                 "code": f"{number % 10_000:04}",
+                "kind": _device_kind(user_agent),
             }
             self._candidate_ready.set()
             return {"code": self._candidate["code"]}, cookie
 
-    def update_push(self, cookie, body):
+    def update_push(self, cookie, body, user_agent=None):
         """Browsers change the push address now and then."""
         with self._lock:
-            self._require_phone(cookie)
+            device = self._require_device(cookie)
             push = _checked_subscription(body.get("push"))
-            if push != self._data["push"]:
-                data = {**self._data, "push": push}
-                self._store.save(data)
-                self._data = data
+            # A phone connected by 0.6.0 has no name yet.
+            name = device["name"] or _device_kind(user_agent)[1]
+            changed = device | {"push": push, "name": name}
+            if changed != device:
+                self._save_devices(
+                    [changed if d is device else d for d in self._data["devices"]]
+                )
             return {}
 
     def _open_question(self, cookie, question_id):
         """Return the open question, or None if ``question_id`` has ended."""
-        self._require_phone(cookie)
+        self._require_device(cookie)
         question = self._question
         if question is None or question.id != question_id or question.state() != "waiting":
             return None
@@ -501,7 +622,7 @@ class Phone:
         with self._lock:
             question = self._open_question(cookie, body.get("id"))
             if question is not None:
-                question.settle("deny", on_phone=True)
+                question.settle("deny", self._name(self._device(cookie)))
             return self._ended(body.get("id"))
 
     def allow_begin(self, cookie, body):
@@ -512,12 +633,13 @@ class Phone:
             choice = body.get("choice")
             if choice not in question.choices:
                 raise _Refused(400, "This choice is not available.")
+            device = self._device(cookie)
             options, state = self._fido.authenticate_begin(
-                [self._credential()], user_verification="required"
+                [self._credential(device)], user_verification="required"
             )
             # The signature covers a random number that stands for this
             # question and this choice; a new one replaces it.
-            question.challenge = (choice, state)
+            question.challenges[device["id"]] = (choice, state)
             return {"state": "waiting", "options": dict(options)}
 
     def allow_finish(self, cookie, body):
@@ -525,21 +647,23 @@ class Phone:
             question = self._open_question(cookie, body.get("id"))
             if question is None:
                 return self._ended(body.get("id"))
-            challenge, question.challenge = question.challenge, None
+            device = self._device(cookie)
+            challenge = question.challenges.pop(device["id"], None)
             if challenge is None:
                 raise _Refused(400, "Start again.")
             choice, state = challenge
             try:
                 self._fido.authenticate_complete(
-                    state, [self._credential()], body["credential"]
+                    state, [self._credential(device)], body["credential"]
                 )
             except Exception:
-                raise _Refused(403, "The phone's signature is not valid.") from None
-            question.settle(choice, on_phone=True)
+                raise _Refused(403, "The signature is not valid.") from None
+            question.settle(choice, self._name(device))
             return self._ended(question.id)
 
-    def _credential(self):
-        return AttestedCredentialData(_decode(self._data["credential"]))
+    @staticmethod
+    def _credential(device):
+        return AttestedCredentialData(_decode(device["credential"]))
 
 
 class _Server(ThreadingHTTPServer):
@@ -611,8 +735,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _get(self, phone, path):
         cookie = self._cookie()
         if path == "/api/state":
-            state = phone.page_state(cookie)
-            # Sent again each time, so that a phone in use is never forgotten.
+            state = phone.page_state(cookie, self.headers.get("User-Agent"))
+            # Sent again each time, so that a device in use is never forgotten.
             return state, cookie if state["phase"] == "connected" else None
         if path.startswith("/api/request/"):
             return phone.request(cookie, path.removeprefix("/api/request/")), None
@@ -634,9 +758,11 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/pair/begin":
             return phone.pair_begin(), None
         if path == "/api/pair/finish":
-            return phone.pair_finish(body)
+            return phone.pair_finish(body, self.headers.get("User-Agent"))
+        if path == "/api/push":
+            agent = self.headers.get("User-Agent")
+            return phone.update_push(self._cookie(), body, agent), None
         actions = {
-            "/api/push": phone.update_push,
             "/api/deny": phone.deny,
             "/api/allow/begin": phone.allow_begin,
             "/api/allow/finish": phone.allow_finish,

@@ -5,18 +5,23 @@ import os
 import shlex
 import signal
 import threading
+import time
 
 from keepassbro import audit as audit_module
 from keepassbro import term
+from keepassbro.pairing import confirm_device
 
 _RECENT = 10
 _PASSWORD_SECONDS = 60
+_PAIRING_SECONDS = 180
 _HELP = (
     ("?", "show this help"),
     ("g", "list active 1-hour grants"),
     ("r", "revoke all grants"),
     ("l", f"show the last {_RECENT} decisions"),
     ("u", "unlock after wrong PINs (asks the master password)"),
+    ("a", "connect one more device (asks the master password)"),
+    ("d", "list or disconnect devices"),
     ("q", "stop keepassbro agent"),
 )
 _DECISIONS = {
@@ -65,6 +70,12 @@ class Console:
             "u": self.unlock,
             "q": self.quit,
         }
+        self.phone = getattr(prompter, "phone", None)
+        # Without a PIN nothing gets locked; without devices there are none.
+        unused = "ad" if self.phone is None else "u"
+        if self.phone is not None:
+            self._commands |= {"a": self.connect_device, "d": self.show_devices}
+        self._help = [row for row in _HELP if row[0] not in unused]
 
     def start(self):
         thread = threading.Thread(target=self._loop, daemon=True)
@@ -98,9 +109,7 @@ class Console:
 
     def help(self):
         self._say("Commands (type a letter, then Enter):")
-        for key, text in _HELP:
-            if key == "u" and getattr(self.prompter, "phone", None) is not None:
-                continue  # Without a PIN nothing gets locked.
+        for key, text in self._help:
             self._say(f"  {self._paint(key, term.CYAN)}  {text}")
 
     def show_grants(self):
@@ -184,6 +193,62 @@ class Console:
             self._status(
                 "\u2717", "Wrong master password - still locked.", term.RED
             )
+
+    def connect_device(self):
+        """Requests wait meanwhile; their answer time starts when shown."""
+        from keepassbro.phone import MAX_DEVICES
+
+        if len(self.phone.names()) >= MAX_DEVICES:
+            self._status(
+                "\u2717", f"{MAX_DEVICES} devices are connected, disconnect one first.", term.RED
+            )
+            return
+        self._status(
+            "\u2022", f"Open {self.phone.url} on the new device. Enter: cancel.", term.CYAN
+        )
+        self.output.flush()
+        self.phone.begin_pairing()
+        try:
+            deadline = time.monotonic() + _PAIRING_SECONDS
+            candidate = None
+            while candidate is None:
+                if self.prompter.line_typed(0) or time.monotonic() >= deadline:
+                    self._say(self._paint("No device connected.", term.DIM))
+                    return
+                candidate = self.phone.wait_candidate(0.2)
+            name = confirm_device(
+                self.phone,
+                candidate,
+                self.verify_password,
+                lambda prompt: self.prompter.read_hidden(prompt, _PASSWORD_SECONDS),
+                self._say,
+                self._color,
+            )
+            if name is not None:
+                self._audit(event="device_connected", device=name)
+        finally:
+            self.phone.end_pairing()
+
+    def show_devices(self):
+        devices = self.phone.devices()
+        width = max(len(name) for _id, name, _since in devices)
+        for number, (_id, name, since) in enumerate(devices, 1):
+            when = self._paint(f"connected {since}", term.DIM) if since else ""
+            self._say(f"  {number}. {name.ljust(width)}   {when}".rstrip())
+        if len(devices) == 1:
+            return
+        answer = self.prompter.read_hidden(
+            "  Number to disconnect, Enter to go back: ", _PASSWORD_SECONDS
+        )
+        if not answer:
+            return
+        if not answer.isdecimal() or not 1 <= int(answer) <= len(devices):
+            self._status("\u2717", "No such number.", term.RED)
+            return
+        device_id, name, _since = devices[int(answer) - 1]
+        self.phone.disconnect(device_id)
+        self._audit(event="device_disconnected", device=name)
+        self._status("\u2713", f"{name} disconnected", term.GREEN)
 
     def _status(self, mark, text, code):
         self._say(term.status_line(mark, text, code, self._color))

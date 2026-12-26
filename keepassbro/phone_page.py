@@ -19,7 +19,7 @@ _HTML = """<!DOCTYPE html>
 </main>
 <p id="final" role="status" hidden></p>
 <p id="note" role="alert"></p>
-<div class="go" id="homego" hidden><button class="main" id="connect">Connect this phone</button></div>
+<div class="go" id="homego" hidden><button class="main" id="connect">Connect</button></div>
 <div class="go" id="askgo" hidden>
 <button class="main" data-choice="once">Allow once</button>
 <button data-choice="hour">Allow for 1 hour</button>
@@ -50,13 +50,15 @@ button.main{background:#e8eaed;color:#14171c;border-color:#e8eaed}button:disable
 button:focus-visible,summary:focus-visible{outline:3px solid #62b8c9;outline-offset:2px}
 #note{color:#ff8f85;margin:16px 0 0}#note:empty{display:none}
 #final{font-size:24px;margin:auto 0;text-align:center}
+@media(min-width:600px){body{padding-top:15vh}.go{margin-top:0}}
 """
 
 _JS = """"use strict";
 const $ = id => document.getElementById(id);
 const FINAL = {allowed_once: "Allowed once", allowed_hour: "Allowed for 1 hour",
   denied: "Denied", expired: "Request expired"};
-let current = null, ends = 0, busy = false, holdUntil = 0, pushChecked = false;
+const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent);
+let current = null, ends = 0, busy = false, holdUntil = 0, pushChecked = false, summoned = false;
 
 async function api(path, body) {
   const answer = await fetch("api/" + path,
@@ -77,12 +79,13 @@ const note = text => { $("note").textContent = text || ""; };
 
 function home(state) {
   const texts = {
-    connected: ["Waiting for requests", ""],
-    pair: ["Get requests on this phone", ""],
-    confirm: ["Connecting this phone", "Compare the code with the one in the terminal and confirm there."],
-    stranger: ["This phone is not connected", "To connect it, start keepassbro agent with --phone."],
+    connected: ["Waiting for requests", PHONE ? "" : "Keep this window open: minimize it instead of closing."],
+    pair: ["Get requests on this " + state.device, ""],
+    confirm: ["Connecting this " + state.device, "Compare the code with the one in the terminal and confirm there."],
+    stranger: ["This " + state.device + " is not connected", "To connect it, type a and press Enter in the terminal of the broker."],
   }[state.phase];
   $("hello").textContent = texts[0]; $("hint").textContent = texts[1];
+  $("connect").textContent = "Connect this " + state.device;
   $("code").hidden = state.phase !== "confirm"; $("code").textContent = state.code || "";
   if (state.phase === "pair") show("home", "homego"); else show("home");
   if (state.phase === "connected" && !pushChecked) { pushChecked = true; keepPush(state.push_key); }
@@ -103,8 +106,22 @@ async function keepPush(key) {
 }
 
 function finish(state) {
-  current = null; note(); $("final").textContent = FINAL[state] || FINAL.expired;
+  current = null; note(); clearNotifications(); $("final").textContent = FINAL[state] || FINAL.expired;
   show("final"); holdUntil = Date.now() + 3000;
+}
+// The answer given here: a window that a notification brought up has done its work.
+// On a computer Chrome gets no notifications for a site without open windows, so
+// the last one stays. Each window holds a lock, which is how they are counted.
+navigator.locks.request("window", {mode: "shared"}, () => new Promise(() => {}));
+async function answered(state) {
+  finish(state);
+  if (!summoned || state === "expired") return;
+  const windows = (await navigator.locks.query()).held.filter(lock => lock.name === "window").length;
+  if (PHONE || windows > 1) setTimeout(() => { if (!current) close(); }, 800);
+}
+async function clearNotifications() {
+  const worker = await navigator.serviceWorker.getRegistration();
+  for (const shown of worker ? await worker.getNotifications() : []) shown.close();
 }
 function field(list, label, value, kind) {
   const name = document.createElement("dt"), text = document.createElement("dd");
@@ -148,7 +165,7 @@ async function refresh() {
     }
   } catch (error) {
     if (!current) { show("home"); $("hello").textContent = "Cannot reach KeePassBro";
-      $("hint").textContent = "Check that the broker is running and that this phone is at home or on the VPN.";
+      $("hint").textContent = "Check that the broker is running and that this device is at home or on the VPN.";
       $("code").hidden = true; }
   } finally { refreshing = false; }
 }
@@ -176,51 +193,84 @@ $("connect").onclick = () => run(async () => {
     id: made.id, rawId: encode(made.rawId), type: made.type, response: {
       clientDataJSON: encode(made.response.clientDataJSON),
       attestationObject: encode(made.response.attestationObject)}}});
-  home({phase: "confirm", code: answer.code});
+  home({...state, phase: "confirm", code: answer.code});
 });
-$("deny").onclick = () => run(async () => finish((await api("deny", {id: current})).state));
+$("deny").onclick = () => run(async () => answered((await api("deny", {id: current})).state));
 for (const button of document.querySelectorAll("[data-choice]")) button.onclick = () => run(async () => {
   const id = current, start = await api("allow/begin", {id, choice: button.dataset.choice});
   if (start.state !== "waiting") return finish(start.state);
   const options = start.options.publicKey;
   options.challenge = decode(options.challenge);
-  options.allowCredentials = options.allowCredentials.map(key => ({...key, id: decode(key.id)}));
+  // The key is in this device: do not offer a QR code for another one.
+  options.allowCredentials = options.allowCredentials.map(
+    key => ({...key, id: decode(key.id), transports: ["internal"]}));
+  options.hints = ["client-device"];
   const signed = await navigator.credentials.get({publicKey: options});
-  finish((await api("allow/finish", {id, credential: {
+  answered((await api("allow/finish", {id, credential: {
     id: signed.id, rawId: encode(signed.rawId), type: signed.type, response: {
       clientDataJSON: encode(signed.response.clientDataJSON),
       authenticatorData: encode(signed.response.authenticatorData),
       signature: encode(signed.response.signature)}}})).state);
 });
 
-navigator.serviceWorker.addEventListener("message", () => { holdUntil = 0; refresh(); });
+navigator.serviceWorker.addEventListener("message", event => called(event.data));
+// Opened from a notification: show that request, even if it is decided by now.
+// "id/once" comes from the button of the notification: ask for the fingerprint at once.
+async function called(message) {
+  const [id, choice] = message.split("/");
+  if (busy) return;
+  holdUntil = 0; summoned = true;
+  try { if (id !== current) await open_(id); } catch { return refresh(); }
+  if (choice !== "once") return;
+  // The browser signs only in a window that has the focus.
+  for (let i = 0; i < 30 && !document.hasFocus(); i++) await new Promise(done => setTimeout(done, 100));
+  if (current === id) document.querySelector("[data-choice=once]").click();
+}
 document.addEventListener("visibilitychange", refresh);
 navigator.serviceWorker.register("sw.js");
-refresh();
+const wanted = location.hash.slice(1);
+// An installed app opens as large as its last window: a request needs a small one.
+if (wanted && matchMedia("(display-mode: standalone)").matches)
+  resizeTo(Math.min(480, screen.availWidth), Math.min(720, screen.availHeight));
+if (wanted) { history.replaceState(null, "", "./"); called(wanted); } else refresh();
 """
 
 _WORKER = """"use strict";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", event => event.waitUntil(clients.claim()));
+const STAYS_OPEN = !/Android|iPhone|iPad/.test(navigator.userAgent);
+// Chrome on macOS shows notifications that stay until clicked through a separate
+// helper program, and clicks on them do not reach this worker.
+const STAYS = !navigator.userAgent.includes("Macintosh");
 self.addEventListener("push", event => {
   const message = event.data.json();
   event.waitUntil(self.registration.showNotification("KeePassBro", {
-    body: message.text, tag: "request", renotify: true, icon: "icon192.png",
-    requireInteraction: true, vibrate: [200, 100, 200]}));
+    body: message.text, tag: "request", renotify: true, icon: "icon192.png", badge: "badge.png",
+    requireInteraction: STAYS, vibrate: [200, 100, 200], data: message.id,
+    actions: [{action: "once", title: "Allow once"}, {action: "deny", title: "Deny"}]}));
 });
 self.addEventListener("notificationclick", event => {
   event.notification.close();
   event.waitUntil((async () => {
-    const page = (await clients.matchAll({type: "window"}))[0];
-    if (!page) return clients.openWindow("./");
-    page.postMessage("refresh");
-    return page.focus();
+    const id = event.notification.data;
+    if (event.action === "deny") {
+      const answer = await fetch("api/deny", {method: "POST", body: JSON.stringify({id})}).catch(() => null);
+      if (answer && answer.ok) return;
+    }
+    const wanted = event.action === "once" ? id + "/once" : id;
+    // A minimized window stays so: the request gets a window of its own.
+    const page = (await clients.matchAll({type: "window"})).find(
+      client => !STAYS_OPEN || client.visibilityState === "visible");
+    const address = "./#" + wanted;
+    if (!page) return clients.openWindow(address);
+    page.postMessage(wanted);
+    try { await page.focus(); } catch { await clients.openWindow(address); }
   })());
 });
 const OFFLINE = `<!DOCTYPE html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>KeePassBro</title>
 <body bgcolor="#14171c" text="#e8eaed"><font face="sans-serif"><h2>Cannot reach KeePassBro</h2>
-<p>Check that the broker is running and that this phone is at home or on the VPN.</p>
+<p>Check that the broker is running and that this device is at home or on the VPN.</p>
 <p><a href="./"><font color="#62b8c9">Try again</font></a></p></font></body></html>`;
 self.addEventListener("fetch", event => {
   if (event.request.mode !== "navigate") return;
@@ -237,9 +287,16 @@ _MANIFEST = """{"name": "KeePassBro", "short_name": "KeePassBro", "id": "./", "s
 """
 
 
-def _icon(size):
-    """Draw a keyhole as PNG: a build of one Python file has no pictures."""
-    dark, gold = b"\x14\x17\x1c", b"\xe0\xb0\x55"
+def _icon(size, badge=False):
+    """Draw a keyhole as PNG: a build of one Python file has no pictures.
+
+    ``badge`` is the small mark in the status bar of Android, which uses only
+    its transparency: a disc with a hole.
+    """
+    if badge:
+        dark, gold, radius, kind = b"\0\0\0\0", b"\xff\xff\xff\xff", 0.24, 6
+    else:
+        dark, gold, radius, kind = b"\x14\x17\x1c", b"\xe0\xb0\x55", 0.1, 2
     rows = bytearray()
     for row in range(size):
         rows += b"\0"
@@ -247,14 +304,14 @@ def _icon(size):
         for column in range(size):
             x = column / size - 0.5
             hole = x * x + (y + 0.06) ** 2 < 0.011 or (abs(x) < 0.045 and 0 < y < 0.17)
-            rows += dark if hole or x * x + y * y > 0.1 else gold
+            rows += dark if hole or x * x + y * y > radius else gold
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, kind, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(bytes(rows)))
         + chunk(b"IEND", b"")
     )
@@ -269,4 +326,5 @@ FILES = {
     "/manifest.json": ("application/manifest+json", _MANIFEST.encode()),
     "/icon192.png": ("image/png", _icon(192)),
     "/icon512.png": ("image/png", _icon(512)),
+    "/badge.png": ("image/png", _icon(96, badge=True)),
 }

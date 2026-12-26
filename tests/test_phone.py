@@ -22,12 +22,17 @@ from fido2 import cbor
 import http_ece
 
 from keepassbro import client, phone as phone_module, phone_page
+from keepassbro.audit import Audit
+from keepassbro.console import Console
+from keepassbro.grants import Grants
 from keepassbro.phone import Phone, PhoneError, Store, page_address
 from keepassbro.prompt import IDLE_TEXT, Prompter
 from keepassbro.script import Script
 from tests.agent_terminal import AgentTerminalCase, PASSWORD, Terminal
 
 _URL = "https://keys.example.com/kpb/"
+_ANDROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/159.0.0.0 Mobile"
+_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/159.0.0.0"
 _ORIGIN = "https://keys.example.com"
 _REQUEST = {
     "pid": 4321,
@@ -59,14 +64,15 @@ def _free_port():
 class FakePhone:
     """A browser and its built-in authenticator, over plain HTTP."""
 
-    def __init__(self, port, origin=_ORIGIN, rp="keys.example.com", prefix=""):
+    def __init__(self, port, origin=_ORIGIN, rp="keys.example.com", prefix="", agent=_ANDROID):
         self.port, self.origin, self.rp, self.prefix = port, origin, rp, prefix
+        self.agent = agent
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.key_id = os.urandom(32)
         self.push_key = ec.generate_private_key(ec.SECP256R1())
         self.push_secret = os.urandom(16)
         self.push = {
-            "endpoint": "https://fcm.googleapis.com/fcm/send/fake",
+            "endpoint": f"https://fcm.googleapis.com/fcm/send/{os.urandom(6).hex()}",
             "keys": {
                 "p256dh": _encode(
                     self.push_key.public_key().public_bytes(
@@ -81,7 +87,9 @@ class FakePhone:
 
     def call(self, path, body=None, origin=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        headers = {"Cookie": f"keepassbro={self.cookie}"} if self.cookie else {}
+        headers = {"User-Agent": self.agent}
+        if self.cookie:
+            headers["Cookie"] = f"keepassbro={self.cookie}"
         if body is not None:
             headers["Origin"] = origin or self.origin
         try:
@@ -245,15 +253,22 @@ class PhoneCase(unittest.TestCase):
         options = options or {"url": _URL, "port": _free_port()}
         phone = Phone(self.store, **options)
         phone.start()
+        if not phone.connected:
+            phone.begin_pairing()
         self.addCleanup(phone.stop)
         return phone
 
-    def connect(self):
-        phone = self.start()
-        browser = FakePhone(phone.port)
+    def add(self, phone, agent=_ANDROID):
+        browser = FakePhone(phone.port, agent=agent)
+        phone.begin_pairing()
         self.assertEqual(browser.pair()[0], 200)
         phone.accept()
-        return phone, browser
+        phone.end_pairing()
+        return browser
+
+    def connect(self):
+        phone = self.start()
+        return phone, self.add(phone)
 
     def ask(self, phone, choices=("once", "hour"), seconds=30, failed=None):
         question = phone.ask(
@@ -261,7 +276,7 @@ class PhoneCase(unittest.TestCase):
             list(choices),
             time.monotonic() + seconds,
         )
-        phone.notify(question, failed or (lambda question: None))
+        phone.notify(question, failed or (lambda question, name: None))
         self.addCleanup(self._finish, phone, question)
         return question
 
@@ -282,13 +297,14 @@ class PairingTests(PhoneCase):
         status, answer = browser.pair()
         self.assertEqual(status, 200)
         self.assertRegex(answer["code"], r"^\d{4}$")
-        self.assertEqual(phone.wait_candidate(0), answer["code"])
+        self.assertEqual(phone.wait_candidate(0), (answer["code"], "An Android phone", "phone"))
         self.assertEqual(
-            browser.call("state")[1], {"phase": "confirm", "code": answer["code"]}
+            browser.call("state")[1],
+            {"phase": "confirm", "device": "phone", "code": answer["code"]},
         )
         self.assertFalse(phone.connected)
         self.assertFalse(self.path.exists())
-        phone.accept()
+        self.assertEqual(phone.accept(), "Android")
         self.assertEqual(browser.call("state")[1]["phase"], "connected")
         for part in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/kpb/"):
             self.assertIn(part, browser.cookie_header)
@@ -298,17 +314,17 @@ class PairingTests(PhoneCase):
         first, second = FakePhone(phone.port), FakePhone(phone.port)
         code = first.pair()[1]["code"]
         self.assertEqual(second.pair()[0], 409)
-        self.assertEqual(phone.wait_candidate(0), code)
+        self.assertEqual(phone.wait_candidate(0)[0], code)
         self.assertEqual(second.call("state")[1]["phase"], "pair")
         phone.refuse()
         self.assertEqual(first.call("state")[1]["phase"], "pair")
         self.assertIsNone(phone.wait_candidate(0))
         self.assertEqual(second.pair()[0], 200)
 
-    def test_a_connected_broker_takes_no_other_phone(self):
+    def test_a_new_device_is_taken_only_while_the_owner_connects_one(self):
         phone, _browser = self.connect()
         other = FakePhone(phone.port)
-        self.assertEqual(other.call("state")[1], {"phase": "stranger"})
+        self.assertEqual(other.call("state")[1], {"phase": "stranger", "device": "phone"})
         self.assertEqual(other.pair()[0], 403)
 
     def test_bad_registrations_are_refused(self):
@@ -349,7 +365,21 @@ class PairingTests(PhoneCase):
         self.assertEqual(FakePhone(phone.port).call("push", {"push": push})[0], 403)
         self.assertEqual(browser.call("push", {"push": push})[0], 200)
         saved = Store(self.path, "master").load()
-        self.assertEqual(saved["push"]["endpoint"], push["endpoint"])
+        self.assertEqual(saved["devices"][0]["push"]["endpoint"], push["endpoint"])
+
+    def test_the_phone_of_0_6_0_stays_connected_and_gets_a_name(self):
+        phone, browser = self.connect()
+        phone.stop()
+        saved = Store(self.path, "master").load()
+        device = saved.pop("devices")[0]
+        self.store.save(saved | {name: device[name] for name in ("credential", "push", "cookie")})
+        again = self.start(data=Store(self.path, "master").load())
+        self.assertEqual(again.names(), ["Phone"])
+        self.assertEqual(browser.call("push", {"push": browser.push})[0], 200)
+        self.assertEqual(again.names(), ["Android"])
+        question = self.ask(again)
+        self.assertEqual(browser.allow(question.id)[1]["state"], "allowed_once")
+        self.assertEqual(Store(self.path, "master").load()["devices"][0]["name"], "Android")
 
     def test_a_busy_port_is_explained(self):
         phone = self.start()
@@ -369,7 +399,7 @@ class AnswerTests(PhoneCase):
             view = self.browser.call(f"request/{question.id}")[1]
             self.assertEqual((view["title"], view["state"]), ("Claude asks", "waiting"))
             self.assertEqual(self.browser.allow(question.id, choice)[1], {"state": state})
-            self.assertEqual((question.decision, question.on_phone), (choice, True))
+            self.assertEqual((question.decision, question.device), (choice, "Android"))
             self.phone.finish(question)
             self.assertIsNone(self.browser.call("state")[1]["waiting"])
             self.assertEqual(self.browser.call(f"request/{question.id}")[1], {"state": state})
@@ -384,7 +414,7 @@ class AnswerTests(PhoneCase):
         stranger = FakePhone(self.phone.port)
         for cookie in (None, "x" * 43):
             stranger.cookie = cookie
-            self.assertEqual(stranger.call("state")[1], {"phase": "stranger"})
+            self.assertEqual(stranger.call("state")[1], {"phase": "stranger", "device": "phone"})
             for path, body in (
                 (f"request/{question.id}", None),
                 ("deny", {"id": question.id}),
@@ -445,14 +475,14 @@ class AnswerTests(PhoneCase):
         time.sleep(0.35)
         body = {"id": question.id, "credential": self.browser.sign(options["options"])}
         self.assertEqual(self.browser.call("allow/finish", body)[1], {"state": "expired"})
-        self.assertEqual(question.settle("once", on_phone=True), "timeout")
+        self.assertEqual(question.settle("once", "Android"), "timeout")
         self.assertIsNone(question.decision)
 
     def test_the_first_answer_counts(self):
         question = self.ask(self.phone)
         self.assertEqual(question.settle("deny"), "deny")
         self.assertEqual(self.browser.allow(question.id)[1], {"state": "denied"})
-        self.assertFalse(question.on_phone)
+        self.assertIsNone(question.device)
 
     def test_push_is_encrypted_signed_and_holds_only_the_title(self):
         question = self.ask(self.phone)
@@ -470,7 +500,7 @@ class AnswerTests(PhoneCase):
     def test_a_failed_push_is_reported(self):
         self.push_error = OSError("no network")
         failed = threading.Event()
-        self.ask(self.phone, failed=lambda question: failed.set())
+        self.ask(self.phone, failed=lambda question, name: failed.set())
         self.assertTrue(failed.wait(5))
 
     def test_page_files_and_malformed_calls(self):
@@ -533,8 +563,8 @@ class PromptTests(PhoneCase):
         result, thread, waiting = self.question()
         self.browser.allow(waiting, "hour")
         decision, request = self.answer(result, thread)
-        self.assertEqual((decision, request["answered_on"]), ("hour", "phone"))
-        self.terminal.wait("allowed for 1 hour on the phone")
+        self.assertEqual((decision, request["answered_on"]), ("hour", "Android"))
+        self.terminal.wait("allowed for 1 hour on Android")
         self.assertIn("  Allow on your phone    n deny    v details", self.terminal.screen)
         self.assertNotIn("PIN", self.terminal.screen)
 
@@ -557,7 +587,7 @@ class PromptTests(PhoneCase):
         self.assertEqual(result, [])
         self.browser.call("deny", {"id": waiting})
         self.assertEqual(self.answer(result, thread)[0], "deny")
-        self.terminal.wait("denied on the phone")
+        self.terminal.wait("denied on Android")
 
     def test_details_give_the_phone_more_time_too(self):
         result, thread, waiting = self.question()
@@ -582,7 +612,7 @@ class PromptTests(PhoneCase):
     def test_a_failed_push_is_shown_and_the_page_still_works(self):
         self.push_error = OSError("no network")
         result, thread, waiting = self.question()
-        self.terminal.wait("! Phone not notified. Open the page on your phone.\r\n  > ")
+        self.terminal.wait("! Android not notified. Open the page on it.\r\n  > ")
         self.browser.allow(waiting)
         self.assertEqual(self.answer(result, thread)[0], "once")
 
@@ -613,6 +643,157 @@ class PromptTests(PhoneCase):
         self.assertEqual(view["place"], "shop/\\x1b[2Jx")
         self.browser.call("deny", {"id": waiting})
         self.answer(result, thread)
+
+
+class DeviceTests(PhoneCase):
+    """A phone and a Mac at the same time."""
+
+    def setUp(self):
+        super().setUp()
+        for change in (
+            patch("keepassbro.prompt._FOLLOW_UP_PAUSE_SECONDS", 0),
+            patch.dict(os.environ, {"NO_COLOR": "1"}),
+        ):
+            change.start()
+            self.addCleanup(change.stop)
+        self.phone, self.android = self.connect()
+
+    def test_both_get_the_request_and_the_first_answer_counts(self):
+        mac = self.add(self.phone, _MAC)
+        self.assertEqual(self.phone.names(), ["Android", "Mac"])
+        self.assertEqual(self.phone.allow_text(), "Allow on your phone or Mac")
+        self.sent.clear()
+        question = self.ask(self.phone)
+        deadline = time.monotonic() + 5
+        while len(self.sent) < 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(
+            {request.full_url for request in self.sent},
+            {self.android.push["endpoint"], mac.push["endpoint"]},
+        )
+        self.assertEqual(mac.allow(question.id)[1], {"state": "allowed_once"})
+        self.assertEqual(question.device, "Mac")
+        self.assertEqual(self.android.allow(question.id, "hour")[1], {"state": "allowed_once"})
+
+    def test_each_device_signs_its_own_number(self):
+        mac = self.add(self.phone, _MAC)
+        question = self.ask(self.phone)
+        body = {"id": question.id, "choice": "once"}
+        of_android = self.android.call("allow/begin", body)[1]["options"]
+        of_mac = mac.call("allow/begin", body)[1]["options"]
+        for browser, signed in (
+            (mac, self.android.sign(of_android)),
+            (mac, mac.sign(of_mac)),  # Its number was used up above.
+        ):
+            finish = {"id": question.id, "credential": signed}
+            self.assertIn(browser.call("allow/finish", finish)[0], (400, 403))
+        self.assertIsNone(question.decision)
+        finish = {"id": question.id, "credential": self.android.sign(of_android)}
+        self.assertEqual(self.android.call("allow/finish", finish)[0], 200)
+
+    def test_a_disconnected_device_sees_nothing_and_the_last_one_stays(self):
+        mac = self.add(self.phone, _MAC)
+        self.phone.disconnect(self.phone.devices()[0][0])
+        self.assertEqual(self.phone.names(), ["Mac"])
+        self.assertEqual(self.android.call("state")[1]["phase"], "stranger")
+        question = self.ask(self.phone)
+        self.assertEqual(self.android.allow(question.id)[0], 403)
+        self.assertEqual(mac.allow(question.id)[1]["state"], "allowed_once")
+        with self.assertRaises(PhoneError):
+            self.phone.disconnect(self.phone.devices()[0][0])
+        self.assertEqual(len(Store(self.path, "master").load()["devices"]), 1)
+
+    def test_equal_names_get_numbers_and_the_same_browser_is_not_doubled(self):
+        second = self.add(self.phone)
+        self.assertEqual(self.phone.names(), ["Android", "Android 2"])
+        self.assertEqual(self.phone.allow_text(), "Allow on your phone")
+        self.phone.begin_pairing()
+        second.cookie = None
+        self.assertEqual(second.pair()[0], 200)
+        self.phone.accept()
+        self.assertEqual(self.phone.names(), ["Android", "Android 2"])
+
+    def _console(self):
+        terminal = Terminal()
+        self.addCleanup(terminal.close)
+        prompter = Prompter(terminal.input, terminal.output, timeout=20, phone=self.phone)
+        console = Console(
+            prompter,
+            Grants(),
+            self.path.parent / "log",
+            terminal.output,
+            verify_password=lambda password: password == PASSWORD,
+            audit=Audit(self.path.parent / "log"),
+        )
+
+        def command(line, *answers):
+            thread = threading.Thread(target=prompter.idle_command, args=(console.handle, 10))
+            thread.start()
+            terminal.type(line + "\n")
+            for marker, answer in answers:
+                terminal.wait(marker)
+                time.sleep(0.1)
+                terminal.type(answer() if callable(answer) else answer)
+            thread.join(15)
+            self.assertFalse(thread.is_alive())
+
+        return terminal, command
+
+    def test_connect_list_and_disconnect_in_the_terminal(self):
+        terminal, command = self._console()
+        mac = FakePhone(self.phone.port, agent=_MAC)
+        code = []
+
+        def pair():
+            code.append(mac.pair()[1]["code"])
+            return ""
+
+        command(
+            "a",
+            (f"Open {_URL} on the new device", pair),
+            ("A Mac asks to connect. Code: ", ""),
+            ("Same code on your Mac?", ""),
+            ("Enter to refuse: ", PASSWORD + "\n"),
+        )
+        terminal.wait(f"Code: {code[0]}")
+        terminal.wait("Mac connected")
+        self.assertEqual(mac.call("state")[1]["phase"], "connected")
+        self.assertEqual(FakePhone(self.phone.port).pair()[0], 403)
+        command("d", ("Number to disconnect", "7\n"))
+        terminal.wait("No such number.")
+        self.assertEqual(len(self.phone.names()), 2)
+        command("d", ("Number to disconnect, Enter to go back: ", ""), ("2. Mac", "1\n"))
+        terminal.wait("Android disconnected")
+        self.assertEqual(self.phone.names(), ["Mac"])
+        events = [
+            json.loads(line)["event"]
+            for line in (self.path.parent / "log").read_text().splitlines()
+        ]
+        self.assertEqual(events, ["device_connected", "device_disconnected"])
+
+    def test_connecting_can_be_cancelled_or_refused(self):
+        terminal, command = self._console()
+        command("a", ("on the new device", "\n"))
+        terminal.wait("No device connected.")
+        mac = FakePhone(self.phone.port, agent=_MAC)
+        self.assertEqual(mac.pair()[0], 403)
+
+        def pair():
+            # The marker is still on the screen from the first time.
+            while mac.pair()[0] != 200:
+                time.sleep(0.05)
+            return ""
+
+        command("a", ("on the new device", pair), ("Enter to refuse: ", "\n"))
+        terminal.wait("A Mac refused")
+        self.assertEqual(mac.call("state")[1]["phase"], "stranger")
+        self.assertEqual(self.phone.names(), ["Android"])
+
+    def test_help_names_only_the_commands_that_work(self):
+        terminal, command = self._console()
+        command("?")
+        terminal.wait("connect one more device")
+        self.assertNotIn("wrong PINs", terminal.screen)
 
 
 class AgentTests(AgentTerminalCase):
@@ -658,13 +839,13 @@ class AgentTests(AgentTerminalCase):
         self._connect()
         first = FakePhone(self.port)
         code = first.pair()[1]["code"]
-        self.terminal.wait(f"A phone asks to connect. Code: {code}")
+        self.terminal.wait(f"An Android phone asks to connect. Code: {code}")
         self.terminal.wait("Enter to refuse: ")
         time.sleep(0.05)
         self.terminal.type("\n")
-        self.terminal.wait("Phone refused")
+        self.terminal.wait("An Android phone refused")
         code = self.browser.pair()[1]["code"]
-        self.terminal.wait(f"A phone asks to connect. Code: {code}")
+        self.terminal.wait(f"An Android phone asks to connect. Code: {code}")
         self.terminal.wait("Enter to refuse: ", 2)
         time.sleep(0.05)
         self.terminal.type("not the password\n")
@@ -675,21 +856,21 @@ class AgentTests(AgentTerminalCase):
         self.terminal.type(PASSWORD + "\n")
         self.terminal.wait(IDLE_TEXT)
         self._run()
-        self.terminal.wait("allowed once on the phone")
+        self.terminal.wait("allowed once on Android")
         self.terminal.type("q\n")
         self.agent.wait(10)
 
         shown = self.terminal.screen.count(IDLE_TEXT)
         self._launch(*self._command())
         self._password(2)
-        self.terminal.wait("Phone connected", 2)
+        self.terminal.wait("Device connected: Android")
         self.terminal.wait(IDLE_TEXT, shown + 1)
         self._run()
         self.assertNotIn("Choose a PIN", self.terminal.screen)
         self.assertNotIn(PASSWORD, self.terminal.screen)
         records = [json.loads(line) for line in self.log.read_text().splitlines()]
-        self.assertEqual([r.get("event") for r in records].count("phone_connected"), 1)
-        answered = [r for r in records if r.get("answered_on") == "phone"]
+        self.assertEqual([r.get("event") for r in records].count("device_connected"), 1)
+        answered = [r for r in records if r.get("answered_on") == "Android"]
         self.assertTrue(answered)
 
     def test_a_damaged_phone_file_does_not_fall_back_to_the_pin(self):
