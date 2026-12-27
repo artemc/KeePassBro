@@ -5,8 +5,9 @@
 The agent asks. You see who wants to do what, and allow it with a fingerprint or a
 PIN. The secret goes from your KeePass database to that one command.
 
-Runs on Linux, with any agent that can run shell commands. A phone and a Mac are
-optional and only answer the requests.
+Runs on Linux, with any agent that can run shell commands. In a terminal
+a PIN is enough. To answer on a phone or a Mac you also need
+[a domain name with HTTPS](docs/devices.md); it does not have to be open to the internet.
 
 ![1. An agent needs a password or a key. 2. You get a notification with its name. 3. You allow it with Touch ID. 4. The agent uses the key, but never sees it](docs/keepassbro.webp)
 
@@ -67,7 +68,8 @@ keepassbro daemon --install ~/secrets.kdbx
 ```
 
 It asks for the password and the address of the page for your device.
-The page needs a domain name with HTTPS: [how to set it up](docs/devices.md).
+The page needs a domain name with HTTPS, because browsers allow fingerprints and
+notifications only there: [how to set it up](docs/devices.md).
 
 ## Why not a `.env` file?
 

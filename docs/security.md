@@ -2,6 +2,12 @@
 
 [README](../README.md)
 
+Found a hole? Please
+[report it privately](https://github.com/artemc/KeePassBro/security/advisories/new),
+not in a public issue.
+
+## What it protects
+
 keepassbro keeps secrets out of the agent's context: out of the chat, the model
 provider's servers, agent logs and plaintext files. Secrets live only in the
 encrypted KeePass database and in the memory of the broker and the allowed
