@@ -9,19 +9,19 @@ Runs on Linux, with any agent that can run shell commands. In a terminal
 a PIN is enough. To answer on a phone or a Mac you also need
 [a domain name with HTTPS](docs/devices.md); it does not have to be open to the internet.
 
-<picture>
+<p><picture>
   <source media="(max-width: 600px)" srcset="docs/keepassbro-narrow.webp">
   <img src="docs/keepassbro.webp" alt="1. An agent needs a password or a key. 2. You get a notification with its name. 3. You allow it with Touch ID. 4. The agent uses the key, but never sees it">
-</picture>
+</picture></p>
 
 ![A request for a database password on a phone: the notification names it; allow it with a fingerprint or deny it there; open it to see all the details](docs/phone.webp)
 
 ## Quick start
 
-<picture>
+<p><picture>
   <source media="(max-width: 600px)" srcset="docs/terminals-narrow.webp">
   <img src="docs/terminals.webp" alt="Without a phone you allow with a PIN in the terminal. As a daemon it needs no open terminal and is unlocked once">
-</picture>
+</picture></p>
 
 You need Python 3.10 or later and a `.kdbx` database that opens with a password,
 without a key file. For a first try make one in KeePassXC with an entry `demo` and
