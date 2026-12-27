@@ -11,7 +11,7 @@ import textwrap
 import time
 
 from keepassbro import client, term
-from keepassbro.prompt import attempts_left
+from keepassbro.prompt import attempts_left, count_entries
 from keepassbro.protocol import GRANT_MINUTES
 
 _ATTEMPTS = 3
@@ -240,7 +240,7 @@ def show_status():
     if status["locked"]:
         _say("\u2022", f"Locked. {status['reason']}", term.YELLOW)
     else:
-        _good(f"Unlocked: {status['entries']} entries")
+        _good(f"Unlocked: {count_entries(status['entries'])}")
     rows = [("Database", _short(status["database"]) if status["database"] else "none yet")]
     names = ", ".join(_safe(device["name"]) for device in status["devices"])
     rows.append(("Devices", names or "none"))

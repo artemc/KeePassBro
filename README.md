@@ -1,4 +1,4 @@
-# KeePassBro
+# <img src="docs/icon.png" width="40" align="top" alt=""> KeePassBro
 
 **Let AI agents use your passwords, API keys and other secrets without pasting them into the chat.**
 
@@ -72,8 +72,8 @@ The page needs a domain name with HTTPS: [how to set it up](docs/devices.md).
 ## Why not a `.env` file?
 
 An agent can read a `.env` file at any time, and you will not know. Here the secrets
-stay in an encrypted database, you see each request before it runs, and every answer
-is written to a log. If you do use `.env`, it can hold
+stay in an encrypted database, a command gets one only after you allow it, and every
+answer is written to a log. If you do use `.env`, it can hold
 [names instead of values](docs/reference.md#references-in-a-env-file).
 
 ## What it does not protect against

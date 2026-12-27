@@ -86,6 +86,10 @@ _OUTCOMES = {
 }
 
 
+def count_entries(number):
+    return "1 entry" if number == 1 else f"{number} entries"
+
+
 def attempts_left(count):
     return f"{count} attempt{'' if count == 1 else 's'} left"
 

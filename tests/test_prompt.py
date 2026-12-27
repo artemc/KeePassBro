@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from keepassbro import term
 from keepassbro import prompt
-from keepassbro.prompt import DECISION_TEXT, Pin, Prompter, valid_pin
+from keepassbro.prompt import DECISION_TEXT, Pin, Prompter, count_entries, valid_pin
 
 
 _PIN_TEXT = "Fake-PIN-7391"
@@ -676,6 +676,9 @@ class PrompterTests(unittest.TestCase):
                 self.assertRegex(
                     self.output.getvalue(), rf"\n  {mark} {message}  \d\d:\d\d\n\Z"
                 )
+
+    def test_one_entry_is_not_plural(self):
+        self.assertEqual([count_entries(n) for n in (0, 1, 2)], ["0 entries", "1 entry", "2 entries"])
 
     def test_late_line_names_its_request_by_time(self):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)

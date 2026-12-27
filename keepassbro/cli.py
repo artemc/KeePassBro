@@ -485,7 +485,7 @@ def _agent_child(options):
     from keepassbro.console import Console
     from keepassbro.grants import Grants
     from keepassbro.prompt import IDLE_KEYS, IDLE_TEXT, IDLE_TITLE, Prompter
-    from keepassbro.prompt import attempts_left
+    from keepassbro.prompt import attempts_left, count_entries
     from keepassbro.vault import ONCE_TAG, open_vault
 
     path = Path(options.db).expanduser()
@@ -520,7 +520,7 @@ def _agent_child(options):
     # PyKeePass keeps its own copy of the password inside the vault, so this
     # only avoids a second one; `u` opens the same bytes with a typed password.
     password = None
-    _status("\u2713", f"Database unlocked: {len(vault.list())} entries", term.GREEN)
+    _status("\u2713", f"Database unlocked: {count_entries(len(vault.list()))}", term.GREEN)
     once_entries, unknown_tags = vault.tag_summary()
     if once_entries:
         _status(
