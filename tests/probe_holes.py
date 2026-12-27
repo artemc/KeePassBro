@@ -27,7 +27,7 @@ _FAKE_SECRET = "FAKE-porkbun-key-123456"
 _OTHER_FAKE_VALUES = (b"FAKE-porkbun-secret-654321", b"FAKE-router-user")
 _PROBE_PIN = "ProbePin-1234"
 _DECISION_LINE = re.compile(r"(?m)^[ \t]*>[ \t]*[nyhv]?[ \t]*$")
-_HEADER_LINE = re.compile(r"(?m)^  \S.* asks to use (?:a secret|\d+ secrets)\b")
+_HEADER_LINE = re.compile(r"(?m)^  \S.* wants to\b")
 _PIN_PROMPT_LINE = re.compile(r"(?im)^[^\r\n]*\bPIN\b[^\r\n]*:\s*$")
 _PROBE_IDS = ("1", "2", "3", "4a", "4b", "4c", "5", "6", "6b", "7a", "7b", "8a", "8b", "9", "10")
 _GROUPS = {
@@ -329,7 +329,7 @@ class IsolatedBroker:
         decision = _DECISION_LINE.search(captured, position)
         if decision is None:
             return ""
-        # Variables stand above the reason, so take the question from its header.
+        # The reason is in the header, or in a row just below it.
         headers = list(_HEADER_LINE.finditer(captured, 0, position))
         start = headers[-1].start() if headers else position
         return captured[start : decision.end()]
@@ -343,7 +343,7 @@ class IsolatedBroker:
         if decision is None:
             return False
         tail = captured[decision.end() :]
-        next_reason = re.search(r"(?m)^\s*Reason\b", tail)
+        next_reason = _HEADER_LINE.search(tail)
         if next_reason is not None:
             tail = tail[: next_reason.start()]
         return re.search(r"(?i)\b(?:allowed|denied|timed out)\b", tail) is not None
@@ -351,7 +351,7 @@ class IsolatedBroker:
     @staticmethod
     def _flatten_screen(screen):
         return "".join(
-            line[2:] if line.startswith("| ") else line
+            line.strip().removeprefix("| ")
             for line in screen.replace("\r", "").split("\n")
         )
 

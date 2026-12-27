@@ -343,7 +343,7 @@ class _Owner(Prompter):
         self.flushes = 0
         super().__init__(io.StringIO(), io.StringIO(), timeout, Pin(_PIN))
 
-    def _pause_after_previous_question(self, _request_number):
+    def _pause_after_previous_question(self):
         pass
 
     def _flush_pending_input(self):
@@ -399,7 +399,7 @@ class ScriptQuestionTests(_Directory):
         self.assertEqual(self._ask(request, "n"), "deny")
         digest = hashlib.sha256(b"echo x\n").hexdigest()
         for text in (
-            "Script      CHANGED since last allowed\n",
+            "Script   CHANGED since last allowed\n",
             "v details",
         ):
             self.assertIn(text, self.owner.screen)
@@ -413,7 +413,7 @@ class ScriptQuestionTests(_Directory):
         self.assertIn(" writable by agent\n", self.owner.screen)
         order = [
             self.owner.screen.index(text)
-            for text in ("  Command", "  Script", "CHANGED", "  Reason", "  Parent", "bytes")
+            for text in ("  Command", "  Script", "CHANGED", "  Secret", "  Parent", "bytes")
         ]
         self.assertEqual(order, sorted(order))
 

@@ -135,7 +135,7 @@ def _parser():
             "its own codes on stderr."
         ),
     )
-    run.add_argument("--why", required=True, help="reason shown to the owner")
+    run.add_argument("--why", required=True, help='what you want to do; the owner reads it after "wants to", so start with a verb: "fetch recent Stripe charges"')
     run.add_argument(
         "-e",
         dest="env_assignments",

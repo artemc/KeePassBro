@@ -2,6 +2,8 @@
 
 Secret broker for AI agents, backed by a KeePass (`.kdbx`) database.
 
+![One request from Claude in the terminal, in a notification and a window on a Mac, and on a phone](docs/keepassbro.webp)
+
 ## Problem
 
 AI coding agents need API keys and passwords to run commands. Pasting secrets
@@ -14,22 +16,10 @@ The agent asks for a secret; the owner allows the request in their own
 terminal. The secret is injected into the environment of the launched command
 only, and never shows up in the agent's output.
 
-You start the broker, unlock the database and choose a PIN:
-
-![The broker starts, unlocks the database, sets a PIN and waits for requests](docs/start.png)
-
-An agent asks to use a secret, you decide, the command runs:
-
-![A request from Claude is allowed once and the command finishes](docs/request.png)
-
-Or [connect a phone](#allow-on-a-phone): the request comes to the terminal and
-the phone at once, and you allow it with your fingerprint instead of the PIN:
-
-![The same request in the terminal and on the phone](docs/phone.png)
-
-Or [a Mac](#allow-on-a-mac), with Touch ID:
-
-![A notification and the window with the request on a Mac, next to the terminal](docs/mac.png)
+You start the broker, unlock the database and choose a PIN. An agent asks, you
+decide, the command runs. Or [connect a phone](#allow-on-a-phone) or
+[a Mac](#allow-on-a-mac): the request comes to the terminal and to every device
+at once, and you allow it with your fingerprint instead of the PIN.
 
 ## How it works
 
@@ -51,11 +41,12 @@ Or [a Mac](#allow-on-a-mac), with Touch ID:
   and `[ ] KeePassBro`. Otherwise it is `KeePassBro`, and the previous title comes
   back when the broker stops.
 - The first line of the question says who asks and from where:
-  `Claude [project/branch] asks to use a secret`. Outside Git it shows the
-  directory. This is a hint, not a check: a program running as you can fake it.
-- Below it is only what the decision needs: the secret, the command and
-  the reason. Anything unusual is added in color: `RUNS AS ROOT`, a script that
-  changed since it was last allowed, a program the agent can replace, variables
+  `Claude [project/branch] wants to fetch recent Stripe charges`. Outside Git it
+  shows the directory. This is a hint, not a check: a program running as you can
+  fake it. The words after `wants to` are the reason that the agent gives with
+  `--why`.
+- Below it is only what the decision needs: the command and the secret.
+  Anything unusual is added in color: `RUNS AS ROOT`, a script that changed since it was last allowed, a program the agent can replace, variables
   passed with `--env` (except your own `HOME`).
 - `v` shows the rest and asks again; it needs no PIN: the parent process, the
   directory, the program, all variables and, if the command runs a script file,
@@ -224,8 +215,9 @@ connects a new one.
 What passes where:
 
 - The notification goes through the push service of the browser (Google for
-  Chrome on Android). It is encrypted for the phone and says only which project
-  asks, not the secret or the command.
+  Chrome on Android). It is encrypted for the phone. It says which project
+  asks and the reason, not the secret or the command; the phone may show it on
+  the lock screen.
 - The command, the names of the secrets and the answer pass only between the
   phone and the broker. Secret values are never sent to the phone.
 - The key that signs the answer stays in the device. The broker keeps its public
@@ -410,3 +402,7 @@ run for 600 seconds and return 1 MiB on each output stream.
 ## License
 
 MIT
+
+The background in the picture is a
+[photo by Paul Earle](https://unsplash.com/photos/mountains-cover-by-fogs-wVjd0eWNqI8)
+on [Unsplash](https://unsplash.com/license).

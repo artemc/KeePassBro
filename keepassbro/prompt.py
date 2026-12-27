@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import os
+import re
 import pwd
 import select
 import shlex
@@ -39,7 +40,10 @@ _LINE_SECONDS = 5
 _REJECTION_STATUS_SECONDS = 5
 _MAX_PENDING_DISPLAY_EVENTS = 50
 _MAX_WIDTH = 72
-_LABEL_WIDTH = 11
+_LABEL_WIDTH = 8  # In the question; the details have longer labels.
+_DETAILS_LABEL_WIDTH = 11
+_MAX_REASON_ROWS = 4
+_MAX_ASKED = 100
 
 IDLE_TITLE = "KeePassBro"
 # Plain ASCII, so that every font can show it.
@@ -61,6 +65,8 @@ _OWNER_HOME = pwd.getpwuid(os.getuid()).pw_dir
 MAX_SCRIPT_ROWS = 400
 MAX_VIEW_EXTENSIONS = 3
 _MAX_PHONE_FIELD = 2000
+# A push message holds about 4 KB; one character may take 12 bytes of it.
+_MAX_PHONE_TITLE = 300
 _MAX_PHONE_SCRIPT = 100_000
 DECISION_TEXT = "  > "
 
@@ -185,6 +191,7 @@ class Prompter:
         self._rejection_batch = None
         self._rejection_timer = None
         self._count = 0
+        self._asked = {}  # Number of a recent question -> its time on the screen.
         self._color = self._use_color(output)
 
     @property
@@ -247,7 +254,7 @@ class Prompter:
                         self._interaction_active = True
                         self.output.write(body + "\n")
                         self.output.flush()
-                    self._pause_after_previous_question(request_number)
+                    self._pause_after_previous_question()
                     with self._display_lock:
                         self.output.write(decision_line)
                         if self.output.isatty():
@@ -372,7 +379,7 @@ class Prompter:
                     with self._display_lock:
                         self._question = None
                         if outcome is not None:
-                            self._write_outcome(outcome, request_number, device)
+                            self._write_outcome(outcome, device)
                             if outcome == "bad_pin" and self.locked:
                                 self._write_locked_notice()
                         set_title(self.output, IDLE_TITLE)
@@ -405,7 +412,7 @@ class Prompter:
             self.output.write(text)
             self.output.flush()
 
-    def _pause_after_previous_question(self, request_number):
+    def _pause_after_previous_question(self):
         """Let an answer meant for the previous question run out unread.
 
         The caller flushes input after the pause, unfinished line included,
@@ -424,7 +431,7 @@ class Prompter:
             self._color,
         )
         with self._display_lock:
-            self.output.write(f"  #{request_number} {line}\n")
+            self.output.write(f"  {line}\n")
             self.output.flush()
         time.sleep(_FOLLOW_UP_PAUSE_SECONDS)
 
@@ -466,14 +473,13 @@ class Prompter:
 
     def notify_granted(self, request):
         """Show one dim line for a run approved by an existing hour grant."""
-        request_number = request.get("request_number", "?")
         stamp = datetime.now().strftime("%H:%M:%S")
         names = ", ".join(
             self._safe_text(name)
             for name in (*request["env"], *request.get("pass_env", {}))
         )
         argv = self._safe_text(shlex.join(request["argv"]))
-        line = f"#{request_number} {stamp} auto-allowed (1h grant) [{names}]: {argv}"
+        line = f"{stamp} auto-allowed (1h grant) [{names}]: {argv}"
         self._submit_display(("grant", line))
 
     def status(self, symbol, text, code, urgent=False):
@@ -513,17 +519,16 @@ class Prompter:
                     self._last_rejection_line_at = now
                     self._submit_display_locked(event)
                 else:
-                    self._start_rejection_batch_locked(request_number, now)
+                    self._start_rejection_batch_locked(now)
             else:
                 if self._rejection_batch is None:
-                    self._start_rejection_batch_locked(request_number, now)
+                    self._start_rejection_batch_locked(now)
                 else:
-                    self._rejection_batch["last"] = request_number
                     self._rejection_batch["count"] += 1
             self._submit_display_locked(("idle", None))
 
-    def _start_rejection_batch_locked(self, request_number, now):
-        batch = {"first": request_number, "last": request_number, "count": 1}
+    def _start_rejection_batch_locked(self, now):
+        batch = {"count": 1}
         self._rejection_batch = batch
         if self._interaction_active:
             self._submit_before_trailing_idle_locked(("rejection_summary", batch))
@@ -563,14 +568,14 @@ class Prompter:
                     self._interaction_active = False
                     self._flush_pending_display()
 
-    def _write_outcome(self, outcome, request_number, device=None):
+    def _write_outcome(self, outcome, device=None):
         # Echo is off, so the owner's Enter did not move to a new line.
         text, code = _OUTCOMES[outcome]
         mark, text = text.split(" ", 1)
         if device:
             text += f" on {device}"
         line = status_line(mark, text, code, self._color)
-        self.output.write(f"\n  #{request_number} {line}\n")
+        self.output.write(f"\n  {line}\n")
         self.output.flush()
 
     def _submit_display(self, event):
@@ -687,14 +692,14 @@ class Prompter:
     def _write_display(self, event):
         if event[0] == "status":
             _, symbol, text, code = event
-            if text.startswith("#") and " " in text:
+            if re.match(r"#\d+ ", text):
                 request_number, detail = text.split(" ", 1)
                 if detail.endswith(LOCKED_TEXT):
                     detail = detail.removesuffix(LOCKED_TEXT) + paint_keys(
                         LOCKED_TEXT, ("u",), self._color
                     )
                 line = status_line(symbol, detail, code, self._color)
-                self.output.write(f"  {request_number} {line}\n")
+                self.output.write(f"  {self._earlier(int(request_number[1:]))}{line}\n")
             else:
                 line = status_line(symbol, text, code, self._color)
                 self.output.write(f"  {line}\n")
@@ -709,11 +714,9 @@ class Prompter:
 
         if event[0] == "rejection_summary":
             batch = event[1]
-            request_range = f"#{batch['first']}-#{batch['last']}:"
-            detail = (
-                f"{batch['count']} requests rejected (see log)"
-            )
-            line = status_line(request_range, detail, _DIM, self._color)
+            count = batch["count"]
+            detail = f"{count} request{'' if count == 1 else 's'} rejected (see log)"
+            line = status_line("!", detail, _DIM, self._color)
             self.output.write(f"  {line}\n")
             self.output.flush()
             self._last_display_was_idle = False
@@ -730,6 +733,13 @@ class Prompter:
         self.output.flush()
         self._last_display_was_idle = True
 
+    def _earlier(self, number):
+        """Name an earlier question by its time, if another came after it."""
+        stamp = self._asked.get(number)
+        if stamp is None or number == next(reversed(self._asked)):
+            return ""
+        return self._paint(stamp, _DIM) + " "
+
     @staticmethod
     def _use_color(output):
         return use_color(output)
@@ -737,28 +747,27 @@ class Prompter:
     def _paint(self, text, code):
         return paint(text, code, self._color)
 
-    def _field(self, label, value, code=None):
+    def _field(self, label, value, code=None, labels=_LABEL_WIDTH):
         # Wrap long values under the value column so the table keeps its shape.
-        room = self._value_width()
-        chunks = self._wrap_columns(value, room)
-        return self._format_field(label, chunks, code)
+        chunks = self._wrap_columns(value, self._value_width(labels))
+        return self._format_field(label, chunks, code, labels)
 
-    def _context_field(self, label, value, code=None, rows=2):
-        """Wrap a value to ``rows`` rows, preserving both ends when shortened."""
-        room = self._value_width()
+    def _detail(self, label, value):
+        return self._field(label, value, _DIM, _DETAILS_LABEL_WIDTH)
+
+    def _context_field(self, label, value):
+        """Wrap a detail to two rows, preserving both ends when shortened."""
+        room = self._value_width(_DETAILS_LABEL_WIDTH)
         text = self._safe_text(value)
         wrapped = self._wrap_columns(text, room)
-        if len(wrapped) > rows:
-            head = wrapped[: rows - 2]
-            rest = text[sum(len(chunk) for chunk in head) :]
+        if len(wrapped) > 2:
             chunks = [
-                *head,
-                self._take_columns(rest, room - 3) + "...",
+                self._take_columns(text, room - 3) + "...",
                 self._tail_columns(text, room),
             ]
         else:
             chunks = wrapped
-        return self._format_field(label, chunks, code)
+        return self._format_field(label, chunks, _DIM, _DETAILS_LABEL_WIDTH)
 
     def _command_field(self, command):
         """Show embedded newlines visibly without letting them forge fields."""
@@ -778,15 +787,15 @@ class Prompter:
                     rendered.append(f"{indent}{marker}{chunk}")
         return "\n".join(rendered)
 
-    def _format_field(self, label, chunks, code=None):
-        label = self._paint(label.ljust(_LABEL_WIDTH), _DIM)
+    def _format_field(self, label, chunks, code=None, labels=_LABEL_WIDTH):
+        label = self._paint(label.ljust(labels), _DIM)
         if code is not None:
             chunks = [self._paint(chunk, code) for chunk in chunks]
-        indent = " " * (2 + _LABEL_WIDTH + 1)
+        indent = " " * (2 + labels + 1)
         return f"  {label} " + f"\n{indent}".join(chunks)
 
-    def _value_width(self):
-        return max(self._width() - 2 - _LABEL_WIDTH - 1, 8)
+    def _value_width(self, labels=_LABEL_WIDTH):
+        return max(self._width() - 2 - labels - 1, 8)
 
     @staticmethod
     def _width():
@@ -870,16 +879,16 @@ class Prompter:
     def _script_lines(self, request):
         script = request["script"]
         if script.path == request["exe"]:
-            path = self._field("Script", "the executable", _DIM)
+            path = self._detail("Script", "the executable")
         else:
-            path = self._context_field("Script", script.path, _DIM)
+            path = self._context_field("Script", script.path)
         about = (
             f"{len(script.content)} bytes, sha256 {script.digest[:12]}, "
             f"modified {_age_text(script.age())} ago"
         )
-        lines = [path, self._field("", about, _DIM)]
+        lines = [path, self._detail("", about)]
         if script.writable:
-            lines.append(self._field("", "writable by agent", _DIM))
+            lines.append(self._detail("", "writable by agent"))
         return lines
 
     def _render_script(self, script):
@@ -965,22 +974,18 @@ class Prompter:
         safe = self._safe_text
         agent = safe(request.get("agent") or "An agent")
         place = safe(request.get("place") or "")
-        count = len(request["env"])
-        action = f"asks to use {'a secret' if count == 1 else f'{count} secrets'}"
-        main = [
-            ["Secret", safe(reference), "mono secret"]
-            for reference in request["env"].values()
-        ]
+        action = f"wants to {safe(request['why'])}"
         command = self._safe_command_text(shlex.join(request["argv"]))
-        main.append(["Command", command, "mono"])
+        main = [["Command", command, "mono"]]
         flags = self._script_flags(request)
         if flags:
             main.append(["Script", ", ".join(flags), "warn"])
         if request.get("warning"):
             main.append(["Warning", safe(request["warning"]), "warn"])
+        for reference in request["env"].values():
+            main.append(["Secret", safe(reference), "mono secret"])
         for name, value in self._unusual_env(request).items():
             main.append(["Env", f"{safe(name)}={safe(value)}", "mono warn"])
-        main.append(["Reason", safe(request["why"]), ""])
 
         parent = request["parent_cmdline"]
         if not isinstance(parent, str):
@@ -994,8 +999,9 @@ class Prompter:
             details.append(["Variable", f"{safe(name)} = {safe(reference)}", "mono"])
         for name, value in request.get("pass_env", {}).items():
             details.append(["Env", f"{safe(name)}={safe(value)}", "mono"])
+        title = f"{agent} [{place}] {action}" if place else f"{agent} {action}"
         view = {
-            "title": f"{agent} [{place}] {action}" if place else f"{agent} {action}",
+            "title": title[:_MAX_PHONE_TITLE],
             "agent": agent,
             "place": place,
             "action": action,
@@ -1133,8 +1139,8 @@ class Prompter:
     def _render(self, request):
         """Return the question: only what the decision needs, most important first.
 
-        The header names the agent, project and branch; the rest of where the
-        request comes from is shown by ``v``. Anything unusual or dangerous
+        The header names the agent, project, branch and reason; the rest of where
+        the request comes from is shown by ``v``. Anything unusual or dangerous
         stays here.
         """
         header = ["", *self._header_lines(request)]
@@ -1148,30 +1154,41 @@ class Prompter:
             answer = ["", *self._phone_choice_lines(), DECISION_TEXT]
 
         blocks = [
-            self._main_lines(request),
-            [
-                *self._env_lines(self._unusual_env(request), _YELLOW),
-                self._context_field("Reason", request["why"], rows=4),
-            ],
+            self._command_lines(request),
+            self._secret_lines(request),
+            self._env_lines(
+                self._unusual_env(request),
+                lambda label, text: self._field(label, text, _YELLOW),
+            ),
         ]
-        rows = "\n".join([*header, *blocks[0], *blocks[1], *answer]).count("\n") + 3
+        fields = [line for block in blocks for line in block]
+        rows = "\n".join([*header, *fields, *answer]).count("\n") + 3
         if rows > shutil.get_terminal_size().lines:
             # The top scrolls away; an agent must not be able to push the
-            # secrets and the command there with long text elsewhere.
-            blocks.reverse()
-        return "\n".join([*header, *blocks[0], *blocks[1], *answer])
+            # command there with long text elsewhere, so it comes last.
+            fields = [line for block in reversed(blocks) for line in block]
+        return "\n".join([*header, *fields, *answer])
 
     def _header_lines(self, request):
-        """Say who asks for what; the number and time are on the right."""
+        """Say who wants to do what; the time is on the right.
+
+        Later rows are indented more than the labels below: the reason is the
+        agent's text and must not look like a field of the question.
+        """
         width = self._width()
         agent = self._safe_text(request.get("agent") or "An agent")
-        count = len(request["env"])
-        action = f"asks to use {'a secret' if count == 1 else f'{count} secrets'}"
+        stamp = datetime.now().strftime("%H:%M")
+        number = request.get("request_number")
+        if number is not None:
+            self._asked[number] = stamp
+            while len(self._asked) > _MAX_ASKED:
+                del self._asked[next(iter(self._asked))]
+        first_room = width - 2 - len(stamp) - 2
         place = self._safe_text(request.get("place") or "")
         # The place is chosen by the agent and must not imitate the rest.
         place = place.replace("[", "(").replace("]", ")")
         if place:
-            room = width - 2 - self._display_width(f"{agent} [] {action}")
+            room = first_room - self._display_width(f"{agent} [] wants to")
             if self._display_width(place) > room:
                 tail = max((room - 3) // 2, 1)
                 head = max(room - 3 - tail, 1)
@@ -1180,27 +1197,44 @@ class Prompter:
                     + "..."
                     + self._tail_columns(place, tail)
                 )
-            title = f"  {agent} [{place}] {action}"
+            who = f"{agent} [{place}] wants to"
             # The project is what the owner looks for first.
-            painted = f"  {agent} [{self._paint(place, _BOLD)}] {action}"
+            painted = f"{agent} [{self._paint(place, _BOLD)}] wants to"
         else:
-            title = painted = f"  {agent} {action}"
-        stamp = datetime.now().strftime("%H:%M")
-        label = f"Request #{request.get('request_number', self._count)}  {stamp}"
-        gap = width - self._display_width(title) - len(label)
-        if gap >= 2:
-            return [painted + " " * gap + self._paint(label, _DIM)]
-        return [painted, " " * (width - len(label)) + self._paint(label, _DIM)]
+            who = painted = f"{agent} wants to"
 
-    def _main_lines(self, request):
-        """Secrets, command and what is unusual about them."""
+        used = self._display_width(who)
+        rows = [""]
+        room = first_room - used - 1
+        for word in self._safe_text(request["why"]).split():
+            if rows[-1] and self._display_width(f"{rows[-1]} {word}") <= room:
+                rows[-1] += f" {word}"
+                continue
+            if rows[-1] or self._display_width(word) > room:
+                rows.append("")
+                room = width - 4
+            chunks = self._wrap_columns(word, room)
+            rows[-1] = chunks[0]
+            rows += chunks[1:]
+        if len(rows) > _MAX_REASON_ROWS:
+            rows[_MAX_REASON_ROWS - 1 :] = [
+                self._take_columns(rows[_MAX_REASON_ROWS - 1], width - 7) + "..."
+            ]
+        if rows[0]:
+            painted += f" {rows[0]}"
+            used += 1 + self._display_width(rows[0])
+        gap = " " * max(width - 2 - used - len(stamp), 1)
+        return [
+            f"  {painted}{gap}{self._paint(stamp, _DIM)}",
+            *(f"    {row}" for row in rows[1:]),
+            "",
+        ]
+
+    def _command_lines(self, request):
+        """The command and what is unusual about it."""
         lines = []
         if request.get("root"):
             lines.append(self._field("User", "RUNS AS ROOT", _RED))
-        label = "Secrets" if len(request["env"]) > 1 else "Secret"
-        for reference in request["env"].values():
-            lines.append(self._field(label, self._safe_text(reference), _SOFT_YELLOW))
-            label = ""
         command = self._safe_command_text(shlex.join(request["argv"]))
         field = self._command_field(command)
         lines.append(field)
@@ -1218,6 +1252,14 @@ class Prompter:
             )
         return lines
 
+    def _secret_lines(self, request):
+        lines = []
+        label = "Secrets" if len(request["env"]) > 1 else "Secret"
+        for reference in request["env"].values():
+            lines.append(self._field(label, self._safe_text(reference), _SOFT_YELLOW))
+            label = ""
+        return lines
+
     @staticmethod
     def _unusual_env(request):
         """Return the variables the owner must see without asking.
@@ -1230,12 +1272,12 @@ class Prompter:
             del env["HOME"]
         return env
 
-    def _env_lines(self, env, code):
+    def _env_lines(self, env, field):
         lines = []
         label = "Env"
         for name, value in env.items():
             text = f"{self._safe_text(name)}={self._safe_text(value)}"
-            lines.append(self._field(label, text, code))
+            lines.append(field(label, text))
             label = ""
         return lines
 
@@ -1246,24 +1288,24 @@ class Prompter:
             parent_cmdline = shlex.join(parent_cmdline)
         lines = [
             "",
-            self._context_field("Parent", parent_cmdline, _DIM),
-            self._context_field("Directory", request["cwd"], _DIM),
-            self._context_field("Executable", request["exe"], _DIM),
-            self._field("Client PID", self._safe_text(request["pid"]), _DIM),
+            self._context_field("Parent", parent_cmdline),
+            self._context_field("Directory", request["cwd"]),
+            self._context_field("Executable", request["exe"]),
+            self._detail("Client PID", self._safe_text(request["pid"])),
         ]
         label = "Secrets"
         for name, reference in request["env"].items():
             text = f"{self._safe_text(name)} = {self._safe_text(reference)}"
-            lines.append(self._field(label, text, _DIM))
+            lines.append(self._detail(label, text))
             label = ""
         if request.get("once_only"):
             names = self._safe_text(", ".join(request["once_only"]))
             lines.append(
-                self._field(
-                    "", f"tagged keepassbro-once, 1 hour is not offered: {names}", _DIM
+                self._detail(
+                    "", f"tagged keepassbro-once, 1 hour is not offered: {names}"
                 )
             )
-        lines += self._env_lines(request.get("pass_env", {}), _DIM)
+        lines += self._env_lines(request.get("pass_env", {}), self._detail)
         script = request.get("script")
         if script is None:
             return "\n".join(lines) + "\n"

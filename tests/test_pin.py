@@ -218,7 +218,7 @@ class PinPromptTests(unittest.TestCase):
 
     def test_choice_without_pin_never_approves(self):
         self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "cccc\n"), "bad_pin")
-        self.terminal.wait("#1 \u2717 wrong PIN - denied")
+        self.terminal.wait("\u2717 wrong PIN - denied")
 
     def test_prompter_without_pin_cannot_approve(self):
         self.prompter = Prompter(self.terminal.input, self.terminal.output, timeout=20)
@@ -343,7 +343,7 @@ class FollowUpPauseTests(unittest.TestCase):
                 second = self._ask(2)
                 # The agent denies its first request while the owner answers.
                 self.terminal.type("n\n")
-                self.terminal.wait("#2 ")
+                self.terminal.wait("This is a new request")
                 self.terminal.type(typed)
                 self.terminal.wait(DECISION_TEXT, 2)
                 time.sleep(0.05)

@@ -33,12 +33,15 @@ body{margin:0 auto;max-width:520px;min-height:100vh;min-height:100dvh;display:fl
 background:#14171c;color:#e8eaed;font:17px/1.45 system-ui,sans-serif;
 padding:max(24px,env(safe-area-inset-top)) 20px max(24px,env(safe-area-inset-bottom))}
 h1{font-size:22px;font-weight:400;line-height:1.3;margin:0 0 24px;overflow-wrap:anywhere}
-#place{font-weight:700}
+#place{font-weight:700}#action{display:block}
 #left{float:right;margin-left:12px;color:#9aa0a8;font-size:17px;font-variant-numeric:tabular-nums}
 #root{color:#ff8f85;font-weight:700;margin:0 0 18px}
+#main{display:grid;grid-template-columns:22px 1fr;column-gap:12px;align-items:start}
+#main dt,#main dd{grid-column:2}#main dt.icon{grid-column:1;padding-top:2px}
+.icon svg{display:block;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 dl{margin:0}dt{color:#9aa0a8;font-size:14px}dd{margin:0 0 18px;overflow-wrap:anywhere;white-space:pre-wrap}
 .mono,pre{font-family:ui-monospace,monospace;font-size:16px}
-.secret{color:#e0b055}.warn{color:#f2d04b}
+.secret,.icon.secret{color:#e0b055}.warn{color:#f2d04b}
 summary{color:#9aa0a8;min-height:44px;padding-top:8px}
 pre{margin:0;font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap;border-left:2px solid #3d444e;padding-left:10px}
 #code{font-size:56px;font-weight:700;letter-spacing:.12em;margin:0 0 12px;font-variant-numeric:tabular-nums}
@@ -123,9 +126,21 @@ async function clearNotifications() {
   const worker = await navigator.serviceWorker.getRegistration();
   for (const shown of worker ? await worker.getNotifications() : []) shown.close();
 }
+// Drawn on a 24 x 24 grid. The name stays for screen readers and on hover.
+const ICONS = {
+  Command: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9l3 3-3 3M13 15h4",
+  Secret: "M12 15.5a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0zM10.7 12.3L20 3M15.5 7.5l3 3M18 5l2.5 2.5"};
+function icon(name, label, kind) {
+  const space = "http://www.w3.org/2000/svg";
+  const picture = document.createElementNS(space, "svg"), line = document.createElementNS(space, "path");
+  picture.setAttribute("viewBox", "0 0 24 24"); picture.setAttribute("role", "img");
+  picture.setAttribute("aria-label", label); line.setAttribute("d", ICONS[label]); picture.append(line);
+  name.title = label; name.className = "icon " + kind; name.append(picture);
+}
 function field(list, label, value, kind) {
   const name = document.createElement("dt"), text = document.createElement("dd");
-  name.textContent = label; text.textContent = value; text.className = kind || "";
+  if (list.id === "main" && ICONS[label]) icon(name, label, kind); else name.textContent = label;
+  text.textContent = value; text.className = kind || "";
   list.append(name, text);
 }
 async function open_(id) {

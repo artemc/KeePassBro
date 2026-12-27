@@ -26,10 +26,10 @@ class PaintKeysTests(unittest.TestCase):
     def test_only_the_project_stands_out_in_the_header(self):
         prompter = Prompter(io.StringIO(), io.StringIO())
         prompter._color = True
-        request = {"agent": "Claude", "place": "shop/fix-refunds", "env": {"A": "b/c"}}
+        request = {"agent": "Claude", "place": "shop/fix-refunds", "why": "go", "env": {"A": "b/c"}}
         self.assertTrue(
             prompter._header_lines(request)[0].startswith(
-                "  Claude [\x1b[1mshop/fix-refunds\x1b[0m] asks to use a secret  "
+                "  Claude [\x1b[1mshop/fix-refunds\x1b[0m] wants to go  "
             )
         )
 

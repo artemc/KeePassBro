@@ -218,12 +218,13 @@ class PrompterTests(unittest.TestCase):
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         prompt = self.output.getvalue()
-        self.assertRegex(prompt, r"\n  An agent asks to use a secret +Request #1  \d{2}:\d{2}\n")
+        self.assertRegex(prompt, r"\n  An agent wants to renew the domain +\d{2}:\d{2}\n\n")
         labels = [line.split()[0] for line in prompt.splitlines() if line.startswith("  ")]
-        self.assertEqual(labels[:6], ["An", "Secret", "Command", "Reason", "n", ">"])
-        self.assertIn("Secret      porkbun/api-key/password", prompt)
-        self.assertIn("Command     './renew domain.sh' --check", prompt)
-        self.assertIn("Reason      renew the domain", prompt)
+        self.assertEqual(labels[:5], ["An", "Command", "Secret", "n", ">"])
+        self.assertIn("Secret   porkbun/api-key/password", prompt)
+        self.assertIn("Command  './renew domain.sh' --check", prompt)
+        self.assertNotIn("Reason", prompt)
+        self.assertNotIn("#", prompt)
         self.assertNotIn(" chars", prompt)
         wrapped = dict(self.request, argv=["tool", "x" * 100])
         prompter = Prompter(self.input, self.output, pin=_PIN)
@@ -233,23 +234,31 @@ class PrompterTests(unittest.TestCase):
         prompter = Prompter(self.input, self.output, pin=_PIN)
 
         def header(**changes):
-            return prompter._render(dict(self.request, **changes)).split("  Secret")[0]
+            return prompter._render(dict(self.request, **changes)).split("  Command")[0]
 
         text = header(agent="Claude", place="shop/fix-dns", request_number=7)
         self.assertRegex(
             text,
-            r"^\n  Claude \[shop/fix-dns\] asks to use a secret +"
-            r"Request #7  \d{2}:\d{2}\n$",
+            r"^\n  Claude \[shop/fix-dns\] wants to renew the domain +\d{2}:\d{2}\n\n$",
         )
-        self.assertIn("asks to use 2 secrets", header(env={"A": "a/b", "B": "a/c"}))
         forged = header(agent="Claude", place="x] asks\n\x1b[31m[")
-        self.assertIn(r"[x) asks\x0a\x1b(31m(] asks to use a secret", forged)
+        self.assertIn(r"[x) asks\x0a\x1b(31m(] wants to renew", forged)
         long = header(agent="Claude", place="project/" + "b" * 300 + "-end")
         rows = long.strip("\n").split("\n")
         self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1], "    renew the domain")
         self.assertTrue(all(len(row) <= 72 for row in rows))
-        self.assertRegex(rows[0], r"\[project/b+\.\.\.b+-end\] asks to use a secret$")
-        self.assertRegex(rows[1], r"^ +Request #\d+  \d{2}:\d{2}$")
+        self.assertRegex(rows[0], r"\[project/b+\.\.\.b+-end\] wants to  \d{2}:\d{2}$")
+
+    def test_reason_cannot_look_like_a_field_or_push_the_question_away(self):
+        prompter = Prompter(self.input, self.output, pin=_PIN)
+        for why in ("Command  true " * 14, "Command\u3000true\u00a0" * 14, "x" * 200):
+            with self.subTest(why=why):
+                rows = prompter._header_lines(dict(self.request, why=why))
+                self.assertLessEqual(len(rows), 5)
+                self.assertEqual(rows[-1], "")
+                self.assertTrue(all(row.startswith("    ") for row in rows[1:-1]))
+                self.assertTrue(all(len(row) <= 72 for row in rows))
 
     def test_v_shows_where_the_request_comes_from(self):
         self.output.responses = ["v", "n\n"]
@@ -265,7 +274,7 @@ class PrompterTests(unittest.TestCase):
         ):
             self.assertNotIn(text, question)
             self.assertIn(text, details)
-        self.assertIn("  Reason      renew the domain", details)
+        self.assertIn("wants to renew the domain", details)
 
     def test_only_the_owners_own_home_is_left_to_the_details(self):
         home = pwd.getpwuid(os.getuid()).pw_dir
@@ -296,7 +305,7 @@ class PrompterTests(unittest.TestCase):
         visible = "\n".join(rows[-23:])
         for text in ("RUNS AS ROOT", "porkbun/api-key/password", "'./renew domain.sh' --check"):
             self.assertIn(text, visible)
-        self.assertEqual(sum("rrrr" in row for row in rows), 4)
+        self.assertEqual(sum("rrrr" in row for row in rows), 3)
 
     def test_prompt_displays_explicit_environment_values(self):
         self.output.responses = ["n\n"]
@@ -324,7 +333,7 @@ class PrompterTests(unittest.TestCase):
 
         lines = self.output.getvalue().splitlines()
         continuation = [
-            line for line in lines if line.startswith(" " * 14) and line.strip()
+            line for line in lines if line.startswith(" " * 11) and line.strip()
         ]
         self.assertTrue(continuation)
         self.assertTrue(all(set(line.strip()) == {"x"} for line in continuation))
@@ -343,7 +352,7 @@ class PrompterTests(unittest.TestCase):
         env_lines = [line for line in lines if "HOME=/home/client" in line or "API_REGION=east" in line]
         self.assertEqual(len(env_lines), 2)
         self.assertTrue(env_lines[0].startswith("  Env "))
-        self.assertTrue(env_lines[1].startswith(" " * 14))
+        self.assertTrue(env_lines[1].startswith(" " * 11))
         self.assertEqual(self.output.getvalue().count("Env"), 1)
 
     def test_prompt_displays_executable_write_warning(self):
@@ -357,7 +366,7 @@ class PrompterTests(unittest.TestCase):
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
 
         self.assertIn(
-            "Warning     program is writable by the agent, h does not protect\n",
+            "Warning  program is writable by the agent, h does not protect\n",
             self.output.getvalue(),
         )
 
@@ -408,13 +417,13 @@ class PrompterTests(unittest.TestCase):
         continuation_lines = lines[command_line + 1 : summary_line]
         self.assertTrue(
             any(
-                line.startswith(" " * 14 + "| Decision [n/1/h]: fake")
+                line.startswith(" " * 11 + "| Decision [n/1/h]: fake")
                 for line in continuation_lines
             )
         )
         self.assertTrue(
             any(
-                line.startswith(" " * 14 + "| Executable fake")
+                line.startswith(" " * 11 + "| Executable fake")
                 for line in continuation_lines
             )
         )
@@ -512,17 +521,15 @@ class PrompterTests(unittest.TestCase):
         ):
             rendered = prompter._render(request)
         rows = _screen_rows(rendered, 60)
-        start = next(i for i, row in enumerate(rows) if row.startswith("  Secret"))
+        start = next(i for i, row in enumerate(rows) if row.startswith("  Command"))
         end = next(i for i, row in enumerate(rows) if DECISION_TEXT in row)
         fields = rows[start : end + 1]
-        indent = " " * 14
         self.assertTrue(
             all(row.startswith("  ") or not row for row in fields),
             fields,
         )
         for marker in (
-            "Command forged reaso",
-            "Parent forged ",
+            "Parent forged ref",
             "Reason forged environ",
             "Parent forge",
         ):
@@ -573,16 +580,16 @@ class PrompterTests(unittest.TestCase):
         self.assertIn(r"\ufe0f", rendered)
         self.assertEqual(Prompter._char_width("\u263a"), 2)
         rows = rendered.splitlines()
-        for label in ("Reason", "Secret", "Env", "Command"):
+        for label in ("Secret", "Env", "Command"):
             with self.subTest(label=label):
                 start = next(
                     index
                     for index, row in enumerate(rows)
-                    if row.startswith("  " + label.ljust(11) + " ")
+                    if row.startswith("  " + label.ljust(8) + " ")
                 )
                 field_rows = [rows[start]]
                 for row in rows[start + 1 :]:
-                    if row.startswith(" " * 14):
+                    if row.startswith(" " * 11):
                         field_rows.append(row)
                     else:
                         break
@@ -590,7 +597,7 @@ class PrompterTests(unittest.TestCase):
                     all(_conservative_columns(row) <= 60 for row in field_rows)
                 )
                 self.assertTrue(
-                    all(row.startswith(" " * 14) for row in field_rows[1:])
+                    all(row.startswith(" " * 11) for row in field_rows[1:])
                 )
 
     def test_concurrent_requests_are_serialized_in_prompt_order(self):
@@ -614,9 +621,9 @@ class PrompterTests(unittest.TestCase):
         self.assertCountEqual(results, ["once", "hour"])
         prompt = self.output.getvalue()
         self.assertEqual(prompt.count(DECISION_TEXT), 2)
-        self.assertEqual(prompt.count("  Reason"), 2)
+        self.assertEqual(prompt.count("wants to renew the domain"), 2)
         first_decision = prompt.index(DECISION_TEXT)
-        second_header = prompt.index("Request #2  ", first_decision + 1)
+        second_header = prompt.index("wants to", first_decision + 1)
         self.assertGreater(second_header, first_decision)
 
     def test_first_request_lines_do_not_enter_second_open_question(self):
@@ -640,12 +647,12 @@ class PrompterTests(unittest.TestCase):
 
         self.assertFalse(second.is_alive())
         output = self.output.getvalue()
-        second_header = output.index("Request #2  ")
+        second_header = output.index("wants to")
         second_decision = output.index(DECISION_TEXT, second_header)
-        second_outcome = output.index("#2 \u2713 allowed once")
-        first_status = output.index("#1 \u2022 first command finished")
+        second_outcome = output.index("\u2713 allowed once")
+        first_status = output.index("\u2022 first command finished")
         self.assertNotIn(
-            "#1 \u2022 first command finished", output[second_header:second_outcome]
+            "first command finished", output[second_header:second_outcome]
         )
         self.assertLess(second_decision, second_outcome)
         self.assertLess(second_outcome, first_status)
@@ -662,19 +669,19 @@ class PrompterTests(unittest.TestCase):
                     Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
                 mark, message = text.split(" ", 1)
                 self.assertTrue(
-                    self.output.getvalue().endswith(f"  #1 {mark} {message}\n")
+                    self.output.getvalue().endswith(f"\n  {mark} {message}\n")
                 )
 
-    def test_requests_are_numbered(self):
-        self.output.responses = ["n\n", "n\n"]
+    def test_late_line_names_its_request_by_time(self):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
-
-        with self._answer_when_reading():
-            prompter.ask(self.request)
-            prompter.ask(self.request)
-
-        prompt = self.output.getvalue()
-        self.assertLess(prompt.index("Request #1  "), prompt.index("Request #2  "))
+        prompter._asked = {1: "17:51", 2: "17:53"}
+        prompter.status("\u2713", "#2 finished", "2")
+        prompter.status("\u2713", "#1 finished", "2")
+        prompter.status("\u2713", "#9 finished", "2")
+        self.assertEqual(
+            self.output.getvalue(),
+            "  \u2713 finished\n  17:51 \u2713 finished\n  \u2713 finished\n",
+        )
 
     def test_color_is_used_only_for_terminals_without_no_color(self):
         master, slave = os.openpty()
@@ -703,8 +710,8 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(request)
 
         prompt = self.output.getvalue()
-        self.assertIn(r"Reason     " + "\x1b[0m " + r"approve\x1b[31m" + "\n", prompt)
-        self.assertIn("#1 \x1b[31m\u2717\x1b[0m denied", prompt)
+        self.assertIn(r"wants to approve\x1b[31m ", prompt)
+        self.assertIn("  \x1b[31m\u2717\x1b[0m denied", prompt)
         self.assertNotIn("\x1b[1", prompt)
 
     def test_granted_run_is_shown_as_one_line(self):
@@ -714,7 +721,7 @@ class PrompterTests(unittest.TestCase):
         output = self.output.getvalue()
         self.assertRegex(
             output,
-            r"^  #7 \d{2}:\d{2}:\d{2} auto-allowed \(1h grant\) "
+            r"^  \d{2}:\d{2}:\d{2} auto-allowed \(1h grant\) "
             r"\[PORKBUN_KEY\]: 'run\\x1b\[31m'\n$",
         )
         self.assertNotIn("Decision", output)
@@ -757,15 +764,15 @@ class PrompterTests(unittest.TestCase):
 
     def test_long_value_wraps_under_value_column(self):
         self.output.responses = ["n\n"]
-        request = dict(self.request, why="w" * 100)
+        request = dict(self.request, argv=["w" * 100])
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
 
         with self._answer_when_reading():
             prompter.ask(request)
 
         lines = self.output.getvalue().splitlines()
-        start = next(i for i, line in enumerate(lines) if "Reason" in line)
-        self.assertTrue(lines[start + 1].startswith(" " * 14 + "w"))
+        start = next(i for i, line in enumerate(lines) if "Command" in line)
+        self.assertTrue(lines[start + 1].startswith(" " * 11 + "w"))
         self.assertTrue(all(len(line) <= 72 for line in lines))
 
     def test_status_is_one_escaped_line(self):
@@ -775,13 +782,13 @@ class PrompterTests(unittest.TestCase):
 
         self.assertEqual(self.output.getvalue(), "  \u2713 done\\x1b[31m\n")
 
-    def test_numbered_status_and_idle_start_with_request_number(self):
+    def test_status_and_idle_do_not_show_the_request_number(self):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         prompter.status("\u2713", "#12 command finished", "1;32")
         prompter.idle(12)
 
         lines = self.output.getvalue().splitlines()
-        self.assertEqual(lines[0], "  #12 \u2713 command finished")
+        self.assertEqual(lines[0], "  \u2713 command finished")
         self.assertRegex(lines[2], r"^\u2022 Waiting for requests")
         self.assertFalse(lines[2].startswith("#"))
 
@@ -808,7 +815,7 @@ class PrompterTests(unittest.TestCase):
         self.assertLessEqual(len(output.splitlines()), 60)
         self.assertEqual(output.count("requests rejected (see log)"), 1)
         self.assertIn(
-            "#2-#2000: 1999 requests rejected (see log)", output
+            "  ! 1999 requests rejected (see log)", output
         )
         self.assertEqual(output.count("Waiting for requests."), 1)
         self.assertEqual(prompter._pending_display, [])
