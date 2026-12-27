@@ -11,6 +11,12 @@ import os
 from pathlib import Path
 
 
+def default_phone_path():
+    """Return the file of the connected devices; the service keeps its own next to it."""
+    configured = os.environ.get("KEEPASSBRO_PHONE")
+    return Path(configured or "~/.local/state/keepassbro/phone.json").expanduser()
+
+
 def _ensure_private_directory(path):
     """Create missing directories with mode 0700; preserve existing modes."""
     try:

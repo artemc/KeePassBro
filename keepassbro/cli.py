@@ -1,7 +1,6 @@
 import argparse
 import base64
 import hmac
-import io
 import json
 import math
 import os
@@ -12,6 +11,7 @@ import sys
 import time
 
 from keepassbro import __version__, client, envfile, hook, term
+from keepassbro.audit import default_phone_path
 
 
 # Exit codes of keepassbro itself, chosen so that they rarely meet those of a
@@ -28,6 +28,8 @@ _BROKER_ERRORS = {
     "denied": EXIT_DENIED,
     "no_answer": EXIT_TRY_LATER,
     "busy": EXIT_TRY_LATER,
+    "locked": EXIT_TRY_LATER,
+    "no_device": EXIT_TRY_LATER,
     "grant_ended": EXIT_TRY_LATER,
     "executable_changed": EXIT_TRY_LATER,
     "timeout": EXIT_COMMAND_TIMEOUT,
@@ -76,7 +78,31 @@ def _parser():
     parser.add_argument("--version", action="version", version=f"keepassbro {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    agent = commands.add_parser("agent", help="start the broker (owner)")
+    unlock = commands.add_parser(
+        "unlock", help="open the database until the computer restarts (owner)"
+    )
+    unlock.add_argument(
+        "path", nargs="?", help="KeePass database file; needed only the first time"
+    )
+    commands.add_parser("lock", help="close the database now (owner)")
+    commands.add_parser("status", help="show if it is locked and what is connected")
+    devices = commands.add_parser(
+        "devices", help="connect or disconnect a phone or a Mac (owner)"
+    )
+    devices.add_argument(
+        "--port", type=int, help="local port that the proxy of the page uses (8377)"
+    )
+    daemon = commands.add_parser("daemon", help="run the broker without a terminal")
+    service = daemon.add_mutually_exclusive_group()
+    service.add_argument(
+        "--install", action="store_true", help="start it now and with the computer"
+    )
+    service.add_argument("--uninstall", action="store_true", help="stop and remove it")
+    daemon.add_argument("path", nargs="?", help="with --install: KeePass database file")
+
+    agent = commands.add_parser(
+        "agent", help="run the broker in this terminal, with a PIN (owner)"
+    )
     agent.add_argument("--db", required=True, help="KeePass database file")
     agent.add_argument(
         "--scrub",
@@ -220,11 +246,12 @@ def _choose_pin():
 
     The typed values are never printed or put into an exception.
     """
-    from keepassbro.prompt import PIN_MAX_LENGTH, PIN_MIN_LENGTH, Pin, valid_pin
+    from keepassbro.prompt import PIN_MAX_LENGTH, PIN_MIN_LENGTH, Pin, attempts_left
+    from keepassbro.prompt import valid_pin
 
     for attempt in range(1, _PIN_ATTEMPTS + 1):
         left = _PIN_ATTEMPTS - attempt
-        retry = f" ({left} attempts left)" if left else ""
+        retry = f" ({attempts_left(left)})" if left else ""
         first = _read_hidden_line(
             f"Choose a PIN ({PIN_MIN_LENGTH}-{PIN_MAX_LENGTH} characters, no spaces): "
         )
@@ -249,9 +276,9 @@ def _choose_pin():
         if same:
             _status(
                 "\u2713",
-                "PIN set. To allow, press y or h, then type the PIN.",
+                "PIN set. To allow, press y or m, then type the PIN.",
                 term.GREEN,
-                keys=("y", "h"),
+                keys=("y", "m"),
             )
             return pin
         _status("\u2717", f"PINs do not match{retry}", term.RED)
@@ -267,7 +294,7 @@ def _saved_phone(password, options):
     """
     if options.pin:
         return None
-    path = _phone_state_path()
+    path = default_phone_path()
     if options.phone is None and not path.exists():
         return None
     try:
@@ -281,12 +308,6 @@ def _saved_phone(password, options):
     if options.phone is None:
         return Phone(store, store.load())
     return Phone(store, url=options.phone, port=options.phone_port)
-
-
-def _phone_state_path():
-    """The same as ``phone.default_state_path``, without its libraries."""
-    configured = os.environ.get("KEEPASSBRO_PHONE")
-    return Path(configured or "~/.local/state/keepassbro/phone.json").expanduser()
 
 
 def _connect_first_device(phone, verify_password):
@@ -317,15 +338,6 @@ def _connect_first_device(phone, verify_password):
     return name
 
 
-def _open_vault(database, password):
-    """Open a vault from the bytes of a KeePass file."""
-    from pykeepass import PyKeePass
-
-    from keepassbro.vault import Vault
-
-    return Vault(PyKeePass(io.BytesIO(database), password=password))
-
-
 def _password_checker(database):
     """Return a callable that checks a master password.
 
@@ -334,9 +346,11 @@ def _password_checker(database):
     """
     from pykeepass.exceptions import CredentialsError
 
+    from keepassbro.vault import open_vault
+
     def verify_password(password):
         try:
-            _open_vault(database, password)
+            open_vault(database, password)
         except CredentialsError:
             return False
         return True
@@ -460,19 +474,9 @@ def _run_agent(options):
 
 
 def _agent_child(options):
-    try:
-        with open("/proc/self/status", encoding="ascii") as status_file:
-            tracer_line = next(
-                line for line in status_file if line.startswith("TracerPid:")
-            )
-        tracer_pid = int(tracer_line.split()[1])
-    except (OSError, StopIteration, ValueError, IndexError):
-        raise RuntimeError(
-            "cannot verify process tracer; broker not started; "
-            "run it outside a restricted sandbox"
-        ) from None
-    if tracer_pid != 0:
-        raise RuntimeError("a debugger is attached to the broker - not started")
+    from keepassbro.harden import check_tracer
+
+    check_tracer()
 
     from pykeepass.exceptions import CredentialsError
 
@@ -481,7 +485,8 @@ def _agent_child(options):
     from keepassbro.console import Console
     from keepassbro.grants import Grants
     from keepassbro.prompt import IDLE_KEYS, IDLE_TEXT, IDLE_TITLE, Prompter
-    from keepassbro.vault import ONCE_TAG
+    from keepassbro.prompt import attempts_left
+    from keepassbro.vault import ONCE_TAG, open_vault
 
     path = Path(options.db).expanduser()
     if not path.is_file():
@@ -496,14 +501,14 @@ def _agent_child(options):
         try:
             if password is None:
                 raise CredentialsError
-            vault = _open_vault(database, password)
+            vault = open_vault(database, password)
             break
         except CredentialsError:
             password = None
             left = _PASSWORD_ATTEMPTS - attempt
             _status(
                 "\u2717",
-                f"Wrong master password ({left} attempts left)"
+                f"Wrong master password ({attempts_left(left)})"
                 if left
                 else "Wrong master password",
                 term.RED,
@@ -520,7 +525,7 @@ def _agent_child(options):
     if once_entries:
         _status(
             "\u2022",
-            f"Entries tagged {ONCE_TAG} (no 1-hour grants): {once_entries}",
+            f"Entries tagged {ONCE_TAG} (no 15-minute grants): {once_entries}",
             term.DIM,
         )
     if unknown_tags:
@@ -552,8 +557,7 @@ def _agent_child(options):
     if connected_now:
         audit.write(event="device_connected", device=connected_now)
 
-    def ready(socket_path):
-        _status("\u2713", f"Listening on {socket_path}", term.GREEN)
+    def ready(_socket_path):
         _status(
             "\u2022",
             IDLE_TEXT,
@@ -719,7 +723,7 @@ def _run_command(args, command_argv):
         print(f"keepassbro run: {error}", file=sys.stderr)
         return EXIT_USAGE
     except client.AgentUnavailable:
-        print("keepassbro agent is not running", file=sys.stderr)
+        print("keepassbro is not running; ask the owner to start it", file=sys.stderr)
         return EXIT_NO_AGENT
     except client.ClientError:
         print(
@@ -759,7 +763,7 @@ def _run_command(args, command_argv):
         stderr_ok = _write_output("stderr", warning) and stderr_ok
     if response.get("agent_stopping") is True:
         print(
-            "keepassbro: the agent is stopping and may have stopped the command",
+            "keepassbro: KeePassBro is stopping and may have stopped the command",
             file=sys.stderr,
         )
     if not stdout_ok or not stderr_ok:
@@ -771,7 +775,7 @@ def _list_entries():
     try:
         response = client.ls()
     except client.AgentUnavailable:
-        print("keepassbro agent is not running", file=sys.stderr)
+        print("keepassbro is not running; ask the owner to start it", file=sys.stderr)
         return EXIT_NO_AGENT
     except client.ClientError:
         print("keepassbro ls: communication error with keepassbro agent", file=sys.stderr)
@@ -816,7 +820,7 @@ def _scrub_filter():
     try:
         response = client.scrub([data])
     except client.AgentUnavailable:
-        print("keepassbro agent is not running", file=sys.stderr)
+        print("keepassbro is not running; ask the owner to start it", file=sys.stderr)
         return EXIT_NO_AGENT
     except client.ClientError:
         print("keepassbro scrub: communication error with keepassbro agent", file=sys.stderr)
@@ -874,6 +878,10 @@ def main(argv=None):
             _status("\u2717", f"keepassbro agent: {error}", term.RED)
             return 2
         return 0 if agent_status is None else agent_status
+    if args.command in ("daemon", "unlock", "lock", "status", "devices"):
+        from keepassbro import owner
+
+        return owner.main(args)
     if args.command == "run":
         return _run_command(args, command_argv)
     if args.command == "scrub":

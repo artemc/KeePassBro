@@ -257,7 +257,7 @@ class CliTests(unittest.TestCase):
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
         self.assertEqual(result, 143)
-        self.assertIn("the agent is stopping", stderr.getvalue())
+        self.assertIn("KeePassBro is stopping", stderr.getvalue())
 
     def test_run_broken_stdout_preserves_stderr_and_returns_one(self):
         response = {
@@ -373,7 +373,7 @@ class CliTests(unittest.TestCase):
                     ["run", "--why", "test", "-e", "TOKEN=service/token/password", "--", "/bin/true"]
                 )
         self.assertEqual(result, 69)
-        self.assertIn("keepassbro agent is not running", stderr.getvalue())
+        self.assertIn("keepassbro is not running", stderr.getvalue())
 
     def test_ls_prints_field_addresses_without_values(self):
         response = {

@@ -132,27 +132,27 @@ class _RootCase(unittest.TestCase):
 
 
 class RootRequestTests(_RootCase):
-    def test_question_says_root_and_offers_no_hour(self):
+    def test_question_says_root_and_offers_no_grant(self):
         self.prompter.decision = "deny"
         self.assertEqual(self._run("true")["error"], "denied")
         (request,) = self.prompter.requests
-        self.assertIs(request["hour_allowed"], False)
+        self.assertIs(request["grant_allowed"], False)
         self.assertIs(self.audit.records[-1]["root"], True)
         with open(os.devnull, "w") as output:
             text = Prompter(input=None, output=output)._render(request)
         self.assertIn("RUNS AS ROOT", text)
-        self.assertNotIn("h allow for 1 hour", text)
+        self.assertNotIn("m allow for 15 min", text)
         self.assertNotIn("Script", text)
         self._run("sh", "-c", "true")
         with open(os.devnull, "w") as output:
             text = Prompter(input=None, output=output)._render(self.prompter.requests[-1])
-        self.assertIn("not identified or too large\n", text)
+        self.assertIn("code cannot be checked\n", text)
 
     def test_hour_grant_without_root_does_not_allow_root(self):
         self.broker.runner = lambda *_a, **_k: broker.runner_module.Result(
             0, b"", b"", False, False
         )
-        self.prompter.decision = "hour"
+        self.prompter.decision = "grant"
         fields = {"env": {"TOKEN": _REFERENCE}}
         for _attempt in range(2):
             self.assertTrue(self._run("true", root=False, **fields)["ok"])

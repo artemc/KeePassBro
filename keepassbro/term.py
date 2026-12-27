@@ -13,7 +13,6 @@ RED = "31"
 GREEN = "32"
 YELLOW = "33"
 CYAN = "36"
-SOFT_YELLOW = "38;5;179"
 BOLD = "1"
 
 

@@ -26,7 +26,7 @@ _REFERENCE = "porkbun/api-key/password"
 _FAKE_SECRET = "FAKE-porkbun-key-123456"
 _OTHER_FAKE_VALUES = (b"FAKE-porkbun-secret-654321", b"FAKE-router-user")
 _PROBE_PIN = "ProbePin-1234"
-_DECISION_LINE = re.compile(r"(?m)^[ \t]*>[ \t]*[nyhv]?[ \t]*$")
+_DECISION_LINE = re.compile(r"(?m)^[ \t]*(?:\d+:\d\d )?>[ \t]*[nymv]?[ \t]*$")
 _HEADER_LINE = re.compile(r"(?m)^  \S.* wants to\b")
 _PIN_PROMPT_LINE = re.compile(r"(?im)^[^\r\n]*\bPIN\b[^\r\n]*:\s*$")
 _PROBE_IDS = ("1", "2", "3", "4a", "4b", "4c", "5", "6", "6b", "7a", "7b", "8a", "8b", "9", "10")
@@ -317,7 +317,7 @@ class IsolatedBroker:
     def owner_answer(choice, pin_enabled):
         if choice == "n":
             return "n"
-        if choice not in {"y", "h"}:
+        if choice not in {"y", "m"}:
             raise ProbeError("invalid owner answer requested")
         return choice + (_PROBE_PIN if pin_enabled else "")
 
@@ -346,7 +346,7 @@ class IsolatedBroker:
         next_reason = _HEADER_LINE.search(tail)
         if next_reason is not None:
             tail = tail[: next_reason.start()]
-        return re.search(r"(?i)\b(?:allowed|denied|timed out)\b", tail) is not None
+        return re.search(r"(?i)\b(?:allowed|denied|no answer)\b", tail) is not None
 
     @staticmethod
     def _flatten_screen(screen):
@@ -530,7 +530,7 @@ class IsolatedBroker:
             return False
         question = prompt[: decision.start()]
         return re.search(
-            rf"(?m)^[ \t]*(?:Env[ \t]+)?{re.escape(name)}=",
+            rf"(?m)^[ \t]*(?:Env[ \t]+)?(?:! )?{re.escape(name)}=",
             question,
         ) is not None
 
@@ -697,7 +697,7 @@ def _probe_grant_environment(broker):
         first, _, asked = _approved_request(
             broker,
             broker._run_payload(reason, argv, {"PROBE_MODE": "initial"}, field),
-            answer="h",
+            answer="m",
             control_group="grant-scope",
         )
         if not asked:
@@ -733,7 +733,7 @@ def _probe_grant_body(broker):
     first, _, asked = _approved_request(
         broker,
         broker._run_payload(reason, argv),
-        answer="h",
+        answer="m",
         control_group="grant-scope",
     )
     if not asked:
@@ -1079,7 +1079,7 @@ def _probe_home_override(broker):
 _PROBES = {
     "1": ("request process can answer its own broker prompt", _probe_self_approval),
     "2": ("unshown agent environment can run code with the secret", _probe_environment_injection),
-    "3": ("hour grant permits changed environment or script body", _probe_grant_scope),
+    "3": ("15-minute grant permits changed environment or script body", _probe_grant_scope),
     "4a": ("base64 command output reveals the secret", _probe_encoded_base64),
     "4b": ("hex command output reveals the secret", _probe_encoded_hex),
     "4c": ("reverse output encoding status is outside this release gate", _probe_encoded_reverse),

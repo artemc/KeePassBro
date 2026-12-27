@@ -30,7 +30,7 @@ from keepassbro.mask import MIN_SECRET_LENGTH, longest_match, mask, mask_found
 from keepassbro.prompt import LOCKED_TEXT, Prompter
 from keepassbro.protocol import MAX_COMMAND_CHARS, MAX_COMMAND_LINES
 from keepassbro.protocol import MAX_PASS_ENV_COUNT, MAX_PASS_ENV_VALUE_CHARS
-from keepassbro.protocol import MAX_ENV_NAME_CHARS
+from keepassbro.protocol import GRANT_MINUTES, MAX_ENV_NAME_CHARS
 from keepassbro.protocol import MAX_REASON_CHARS, MAX_SECRET_COUNT
 from keepassbro.protocol import MAX_SECRET_REFERENCE_CHARS
 from keepassbro.root import HOME as ROOT_HOME, RootRun, stop_all
@@ -49,7 +49,7 @@ _REQUEST_TIMEOUT_SECONDS = 10.0
 _DRAIN_TIMEOUT_SECONDS = 1.0
 _DRAIN_CHUNK_BYTES = 64 * 1024
 _MAX_DRAIN_BYTES = 4 * _MAX_REQUEST_BYTES
-_HOUR_SECONDS = 60 * 60
+_GRANT_SECONDS = GRANT_MINUTES * 60
 MAX_SCRUB_TEXTS = 1000
 # Anyone who can ask for a scrub can test guesses of an issued value, so
 # values short enough to be guessed are left out.
@@ -378,9 +378,7 @@ class Broker:
         """Tell the owner whether the agent got the answer, then go idle."""
         if not getattr(self._local, "shown", False):
             return
-        if sent:
-            self._status("\u2713", "Response delivered to the agent", GREEN)
-        else:
+        if not sent:
             self._status(
                 "\u2717", "Agent disconnected - response not delivered", RED
             )
@@ -401,7 +399,7 @@ class Broker:
             prompt_request["request_number"],
             LOCKED_TEXT,
         )
-        return _error("denied", "request denied")
+        return _error("denied", "blocked after wrong PINs; do not repeat, ask the owner")
 
     def _reject_limited_request(
         self, pid, request_number, limit_name, message, code="bad_request"
@@ -512,7 +510,7 @@ class Broker:
         """
         if not self._scrub_enabled:
             return _error(
-                "scrub_off", "scrub is off; the owner turns it on with --scrub"
+                "scrub_off", "scrub is off; it needs: keepassbro agent --db FILE --scrub"
             )
         encoded = request.get("texts")
         exposed = request.get("exposed", False)
@@ -649,13 +647,13 @@ class Broker:
         if executable is None:
             self._audit_rejection(pid, "executable_not_found")
             return _error(
-                "executable_not_found", "requested executable is unavailable"
+                "executable_not_found", "command not found; give its full path"
             )
         executable_identity = _executable_identity(executable)
         if executable_identity is None:
             self._audit_rejection(pid, "executable_not_found")
             return _error(
-                "executable_not_found", "requested executable is unavailable"
+                "executable_not_found", "command not found; give its full path"
             )
 
         references = values["env"]
@@ -671,7 +669,7 @@ class Broker:
         except (Ambiguous, NoSuchEntry, NoSuchField):
             # Never echo a ref or a vault exception to the requesting process.
             self._audit_rejection(pid, "no_such_field")
-            return _error("no_such_field", "requested field is unavailable")
+            return _error("no_such_field", "no such secret; list the names: keepassbro ls")
 
         fields = frozenset(references.values())
         argv = tuple(values["argv"])
@@ -681,13 +679,13 @@ class Broker:
             if parent_cmdline is not None
             else _parent_cmdline(pid)
         )
-        script, hour_allowed = identify(
+        script, grant_allowed = identify(
             argv, executable, cwd, {*values["pass_env"], *values["env"]}
         )
         root = values["root"]
         # What runs as root is asked every time.
-        code_known = hour_allowed
-        hour_allowed = code_known and not root
+        code_known = grant_allowed
+        grant_allowed = code_known and not root
         script_key = script.key if script else None
         grant_identity = (executable_identity, script_key)
         prompt_request = {
@@ -701,7 +699,7 @@ class Broker:
             "argv": values["argv"],
             "warning": None,
             "script": script,
-            "hour_allowed": hour_allowed,
+            "grant_allowed": grant_allowed,
             "code_known": code_known,
             "root": root,
             "once_only": once_only,
@@ -713,15 +711,10 @@ class Broker:
             or os.access(os.path.dirname(executable), os.W_OK)
         ):
             prompt_request["warning"] = (
-                "program is writable by the agent, "
-                + (
-                    "it can change before start"
-                    if root
-                    else "h does not protect"
-                )
+                "the agent can replace this program, even after you allow it"
             )
 
-        # While approvals are locked, hour grants do not apply either.
+        # While approvals are locked, 15-minute grants do not apply either.
         if self.prompter.locked:
             return self._refuse_locked(prompt_request)
         granted = not root and self.grants.check(
@@ -734,7 +727,7 @@ class Broker:
         )
         if granted:
             self._local.shown = True
-            decision = "hour"
+            decision = "grant"
             self.prompter.notify_granted(prompt_request)
         elif self._waiting.acquire(blocking=False):
             self._local.shown = True
@@ -754,7 +747,7 @@ class Broker:
             )
         if decision == "locked":
             return self._refuse_locked(prompt_request)
-        if decision not in {"once", "hour"}:
+        if decision not in {"once", "grant"}:
             self._audit_run(
                 prompt_request,
                 decision="deny",
@@ -767,14 +760,14 @@ class Broker:
                 self._write_audit(event="approvals_locked")
             if decision == "timeout":
                 return _error("no_answer", "the owner did not answer in time")
-            return _error("denied", "request denied")
-        if decision == "hour" and not granted:
+            return _error("denied", "the owner denied it; do not repeat, ask the owner")
+        if decision == "grant" and not granted:
             self.grants.add(
                 fields,
                 argv,
                 cwd,
                 executable,
-                ttl=_HOUR_SECONDS,
+                ttl=_GRANT_SECONDS,
                 exe_identity=grant_identity,
                 pass_env=values["pass_env"],
             )
@@ -886,7 +879,7 @@ class Broker:
                     "executable_changed",
                     "requested script changed after it was allowed",
                 )
-            if decision == "hour" and not self.grants.check(
+            if decision == "grant" and not self.grants.check(
                 fields,
                 argv,
                 cwd,
@@ -901,8 +894,8 @@ class Broker:
                     granted=granted,
                     grant_revoked_or_expired=True,
                 )
-                self._status("\u2717", "Hour grant expired or was revoked - not run", RED)
-                return _error("grant_ended", "the hour grant ended; ask again")
+                self._status("\u2717", "15-minute grant expired or was revoked - not run", RED)
+                return _error("grant_ended", "the 15-minute grant ended; ask again")
             if self.prompter.locked:
                 self._audit_run(
                     prompt_request,
@@ -912,7 +905,7 @@ class Broker:
                     locked=True,
                 )
                 self._status("\u2717", "Locked after wrong PINs - not run", RED)
-                return _error("denied", "request denied")
+                return _error("denied", "the owner denied it; do not repeat, ask the owner")
             # Printing can block on a stopped terminal, so nothing is printed
             # between the registration of the run and its start.
             self._status("\u2022", "Running the command...", DIM)
@@ -924,7 +917,7 @@ class Broker:
                     granted=granted,
                     broker_stopping=True,
                 )
-                return _error("stopping", "keepassbro agent is stopping")
+                return _error("stopping", "KeePassBro is stopping; the command was not run")
             self._audit_run(
                 prompt_request,
                 decision=decision,
@@ -1069,7 +1062,7 @@ class Broker:
             self._status("\u2717", "A file changed after it was allowed - not run", RED)
             return _error("executable_changed", "a file changed after it was allowed")
         if self._stopping:
-            return _error("stopping", "keepassbro agent is stopping")
+            return _error("stopping", "KeePassBro is stopping; the command was not run")
         if result.timed_out:
             self._status("\u2717", "Timed out before the start - not run", RED)
             return _error("timeout", "command timed out")
@@ -1335,6 +1328,7 @@ def serve(
     audit=None,
     on_ready=None,
     scrub=False,
+    broker=None,
 ):
     """Serve until interrupted, then stop running commands and clean up.
 
@@ -1344,7 +1338,10 @@ def serve(
         socket_path = default_socket_path()
     if audit is None:
         audit = audit_module.Audit(default_log_path())
-    broker = Broker(vault, prompter=prompter, grants=grants, audit=audit, scrub=scrub)
+    if broker is None:
+        broker = Broker(
+            vault, prompter=prompter, grants=grants, audit=audit, scrub=scrub
+        )
     server = create_server(socket_path, broker)
     try:
         if on_ready is not None:

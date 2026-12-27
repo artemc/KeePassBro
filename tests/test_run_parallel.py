@@ -530,8 +530,8 @@ class ProbeContractTests(unittest.TestCase):
             probe_holes.IsolatedBroker.owner_answer("y", False), "y"
         )
         self.assertEqual(
-            probe_holes.IsolatedBroker.owner_answer("h", True),
-            "h" + probe_holes._PROBE_PIN,
+            probe_holes.IsolatedBroker.owner_answer("m", True),
+            "m" + probe_holes._PROBE_PIN,
         )
         self.assertEqual(
             probe_holes.IsolatedBroker.owner_answer("n", True), "n"

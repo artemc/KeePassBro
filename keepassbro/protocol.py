@@ -51,7 +51,7 @@ directory for ``python3 -c`` and ``python3 -m``, or from a script's directory
 when running a Python script. These locations may be writable by the agent.
 
 With ``"root": true`` (default false) the command runs as root through ``sudo -n``
-and ``systemd-run --scope``; ``env`` may be empty then. No hour grant is offered or
+and ``systemd-run --scope``; ``env`` may be empty then. No 15-minute grant is offered or
 used. ``HOME`` defaults to ``/root``, ``USER`` and ``LOGNAME`` are ``root``, and
 ``TMPDIR`` is not set. Secrets are passed through standard input to a short starter
 inside the scope, because sudo logs the values of variables that it is told to
@@ -71,15 +71,15 @@ first one for each secret; ``exposed`` says that the requester could not hide it
 
 Successful ``ls`` replies contain entry paths and field names only. Each ``ls``
 is written to the audit log with the number of entries. Successful
-``run`` replies contain a decision (``once`` for this request, ``hour`` for an
-hour grant, including a repeated request served by that grant, or ``auto`` for
+``run`` replies contain a decision (``once`` for this request, ``grant`` for a
+15-minute grant, including a repeated request served by that grant, or ``auto`` for
 automatically allowed), command exit status, base64 stdout and stderr, and a
 truncation flag; ``agent_stopping`` is true if the agent was being stopped when
-the command ended. This broker currently returns ``once`` or ``hour``. Each
+the command ended. This broker currently returns ``once`` or ``grant``. Each
 output stream is limited to 1 MiB after secret masking. A timed-out command
 returns a ``timeout`` error without stdout or stderr. Errors contain one of
 ``denied``, ``no_answer`` (the owner did not answer in time), ``busy`` (too many
-requests), ``grant_ended`` (an hour grant expired or was revoked before the start), ``stopping`` (the agent is being stopped), ``timeout`` (of the
+requests), ``locked`` and ``no_device`` (only from the service, see below), ``grant_ended`` (a 15-minute grant expired or was revoked before the start), ``stopping`` (the agent is being stopped), ``timeout`` (of the
 command), ``no_such_field``, ``executable_not_found``, ``executable_changed``,
 ``bad_request``, ``scrub_off``, or ``internal_error``, with a safe message that does not echo request values. ``executable_not_found`` is returned
 before a question when ``argv[0]`` cannot be resolved to an executable using
@@ -93,8 +93,8 @@ owner was asked, or if the path or SHA-256 of the script file differs.
 A script file is an executable with a shebang line or the file argument of
 ``sh``, ``bash``, ``dash``, ``python3``, ``perl``, ``node`` or ``ruby`` after
 options from a short list of harmless ones. The question and the ``v`` view use
-one snapshot of its content, and an hour grant is bound to its path and
-SHA-256. An hour grant is not offered if
+one snapshot of its content, and a 15-minute grant is bound to its path and
+SHA-256. A 15-minute grant is not offered if
 an entry of the request has the KeePass tag ``keepassbro-once``, or if an interpreter may run other code: with
 ``sh -c`` or ``python3 -m``, a script over 1 MiB, a script path through ``/proc``
 or ``/dev``, an interpreter given by a path outside the fixed ``PATH`` (a Python
@@ -121,8 +121,23 @@ the same terminal escaping used for display. Command text is ``shlex.join(argv)`
 after escaping; actual line feeds are preserved and counted as line breaks.
 Embedded newlines in commands are rendered on continuation lines prefixed by
 ``| ``.
+
+The service (``keepassbro daemon``) also takes commands of the owner. Any process
+of the same user can send them, so those that open the database or change the
+devices carry ``password``, the master password; a wrong one is answered with
+``wrong_password``. ``status`` returns ``locked``, ``reason``, ``database``,
+``entries``, ``devices``, ``grants`` and ``problem``. ``unlock`` takes an
+absolute ``path`` and ``password``. ``lock`` ends the process that holds the
+database. ``device_begin`` (``password``; ``url`` and ``port`` for the first
+device) waits for a device for 180 seconds, ``device_candidate`` returns its
+``code`` or null, ``device_accept`` takes ``password`` and that ``code``,
+``device_cancel`` stops waiting, ``device_disconnect`` takes ``password`` and
+``id``. While the database is locked, ``run`` and ``ls`` wait up to 120 seconds
+for ``unlock`` and then return ``locked``; ``run`` returns ``no_device`` if there
+is no device to ask on.
 """
 
+GRANT_MINUTES = 15
 MAX_COMMAND_CHARS = 1000
 MAX_COMMAND_LINES = 15
 MAX_REASON_CHARS = 200

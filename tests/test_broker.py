@@ -444,7 +444,7 @@ class BrokerTests(unittest.TestCase):
             tuple(values["argv"]),
             cwd,
             exe,
-            ttl=broker._HOUR_SECONDS,
+            ttl=broker._GRANT_SECONDS,
             exe_identity=(identity, None),
             pass_env=values["pass_env"],
         )
@@ -469,7 +469,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(getattr(self.prompter, "notified", [])), 1)
         self.assertTrue(
             any(
-                "Hour grant expired or was revoked - not run" in text
+                "15-minute grant expired or was revoked - not run" in text
                 for text in self.prompter.statuses
             )
         )
@@ -485,7 +485,7 @@ class BrokerTests(unittest.TestCase):
                     "env": self.request["env"],
                     "pass_env": [],
                     "argv": self.request["argv"],
-                    "decision": "hour",
+                    "decision": "grant",
                     "exit": None,
                     "granted": True,
                     "grant_revoked_or_expired": True,
@@ -753,13 +753,12 @@ class BrokerTests(unittest.TestCase):
                 _request(path, self.request)
         return getattr(self.prompter, "statuses", [])
 
-    def test_status_after_approval_reports_run_delivery_and_idle(self):
+    def test_status_after_approval_reports_run_and_idle(self):
         self.assertEqual(
             self._statuses(["once"]),
             [
                 "#1 Running the command...",
                 "#1 Command finished: exit code 0",
-                "#1 Response delivered to the agent",
                 "#1 <idle>",
             ],
         )
@@ -774,10 +773,10 @@ class BrokerTests(unittest.TestCase):
             "\n".join(self._statuses(["once"], runner=_Runner(timed_out=True))),
         )
 
-    def test_status_after_deny_reports_delivery_and_idle(self):
+    def test_status_after_deny_reports_only_idle(self):
         self.assertEqual(
             self._statuses(["deny"]),
-            ["#1 Response delivered to the agent", "#1 <idle>"],
+            ["#1 <idle>"],
         )
 
     def test_no_status_for_ls(self):
@@ -1177,14 +1176,14 @@ class BrokerTests(unittest.TestCase):
         self.assertIn("timed_out", self.audit.records[1])
 
     def test_hour_grant_skips_prompt_on_matching_second_request(self):
-        service = self._make_broker(["hour"])
+        service = self._make_broker(["grant"])
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
                 first = _request(path, self.request)
                 second = _request(path, self.request)
 
-        self.assertEqual(first["decision"], "hour")
-        self.assertEqual(second["decision"], "hour")
+        self.assertEqual(first["decision"], "grant")
+        self.assertEqual(second["decision"], "grant")
         self.assertEqual(len(self.prompter.requests), 1)
         self.assertEqual(len(self.prompter.notified), 1)
         self.assertEqual(self.prompter.notified[0]["argv"], self.request["argv"])
@@ -1196,7 +1195,7 @@ class BrokerTests(unittest.TestCase):
         self.assertTrue(run_records[2]["granted"])
 
     def test_different_pass_environment_does_not_reuse_hour_grant(self):
-        service = self._make_broker(["hour", "once"])
+        service = self._make_broker(["grant", "once"])
         request = dict(self.request, pass_env={"DEPLOY_TARGET": "staging"})
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
@@ -1204,12 +1203,12 @@ class BrokerTests(unittest.TestCase):
                 request["pass_env"] = {"DEPLOY_TARGET": "production"}
                 second = _request(path, request)
 
-        self.assertEqual(first["decision"], "hour")
+        self.assertEqual(first["decision"], "grant")
         self.assertEqual(second["decision"], "once")
         self.assertEqual(len(self.prompter.requests), 2)
 
     def test_different_argv_does_not_reuse_hour_grant(self):
-        service = self._make_broker(["hour", "once"])
+        service = self._make_broker(["grant", "once"])
         request = dict(self.request)
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
@@ -1217,12 +1216,12 @@ class BrokerTests(unittest.TestCase):
                 request["argv"] = ["/bin/echo", "different"]
                 second = _request(path, request)
 
-        self.assertEqual(first["decision"], "hour")
+        self.assertEqual(first["decision"], "grant")
         self.assertEqual(second["decision"], "once")
         self.assertEqual(len(self.prompter.requests), 2)
 
     def test_different_cwd_does_not_reuse_hour_grant(self):
-        service = self._make_broker(["hour", "once"])
+        service = self._make_broker(["grant", "once"])
         request = dict(self.request)
         with tempfile.TemporaryDirectory() as directory:
             with _running_server(directory, service) as path:
@@ -1230,7 +1229,7 @@ class BrokerTests(unittest.TestCase):
                 request["cwd"] = "/var/tmp"
                 second = _request(path, request)
 
-        self.assertEqual(first["decision"], "hour")
+        self.assertEqual(first["decision"], "grant")
         self.assertEqual(second["decision"], "once")
         self.assertEqual(len(self.prompter.requests), 2)
 
@@ -1349,7 +1348,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.prompter.requests, [])
 
     def test_canonical_cwd_change_does_not_reuse_hour_grant(self):
-        service = self._make_broker(["hour", "once"])
+        service = self._make_broker(["grant", "once"])
         with tempfile.TemporaryDirectory() as directory:
             first_dir = Path(directory) / "first"
             second_dir = Path(directory) / "second"
@@ -1372,14 +1371,14 @@ class BrokerTests(unittest.TestCase):
                 cwd_link.symlink_to(second_dir, target_is_directory=True)
                 second = _request(path, request)
 
-        self.assertEqual(first["decision"], "hour")
+        self.assertEqual(first["decision"], "grant")
         self.assertEqual(second["decision"], "once")
         self.assertEqual(len(self.prompter.requests), 2)
         self.assertEqual(self.prompter.requests[0]["cwd"], os.fspath(first_dir))
         self.assertEqual(self.prompter.requests[1]["cwd"], os.fspath(second_dir))
 
     def test_replacing_executable_invalidates_hour_grant(self):
-        service = self._make_broker(["hour", "once"])
+        service = self._make_broker(["grant", "once"])
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             executable = cwd / "renew.sh"
@@ -1399,7 +1398,7 @@ class BrokerTests(unittest.TestCase):
                 replacement.replace(executable)
                 second = _request(path, request)
 
-        self.assertEqual(first["decision"], "hour")
+        self.assertEqual(first["decision"], "grant")
         self.assertEqual(second["decision"], "once")
         self.assertEqual(len(self.prompter.requests), 2)
 
@@ -1486,7 +1485,7 @@ class BrokerTests(unittest.TestCase):
                 response = _request(path, request)
 
         self.assertEqual(response["error"], "denied")
-        self.assertIn("is writable by the agent", self.prompter.requests[0]["warning"])
+        self.assertIn("can replace this program", self.prompter.requests[0]["warning"])
 
     def test_argv0_symlink_is_preserved_while_resolved_executable_is_separate(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1937,7 +1936,7 @@ class AgentCommandTests(unittest.TestCase):
         stderr = io.StringIO()
         with (
             patch("keepassbro.cli.getpass", side_effect=passwords) as password,
-            patch("keepassbro.cli._open_vault", side_effect=open_vault) as open_call,
+            patch("keepassbro.vault.open_vault", side_effect=open_vault) as open_call,
             patch("keepassbro.broker.serve") as serve,
             patch("sys.stderr", stderr),
         ):
@@ -1966,11 +1965,11 @@ class AgentCommandTests(unittest.TestCase):
 
         self.tags = (3, ["keepassbro-onse", "keepassbro\x1b[2J"])
         output = self._child(passwords)[-1]
-        self.assertIn("Entries tagged keepassbro-once (no 1-hour grants): 3", output)
+        self.assertIn("Entries tagged keepassbro-once (no 15-minute grants): 3", output)
         self.assertIn("Unknown tags, ignored: keepassbro-onse, keepassbro\\x1b[2J.", output)
         self.assertNotIn("\x1b[2J", output)
 
-    def test_agent_ready_callback_reports_socket(self):
+    def test_agent_ready_callback_starts_the_console(self):
         stderr = io.StringIO()
         error, _password, _open_call, serve, _output = self._child(["fake-password", _FAKE_PIN, _FAKE_PIN])
         with (
@@ -1980,7 +1979,6 @@ class AgentCommandTests(unittest.TestCase):
             serve.call_args.kwargs["on_ready"]("/run/agent.sock")
 
         self.assertIsNone(error)
-        self.assertIn("Listening on /run/agent.sock", stderr.getvalue())
         self.assertIn("Type ? for commands, Ctrl+C to stop", stderr.getvalue())
         start_console.assert_called_once()
 

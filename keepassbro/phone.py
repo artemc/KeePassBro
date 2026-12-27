@@ -71,7 +71,7 @@ _PUSH_HOSTS = (
     ".push.services.mozilla.com",
     ".notify.windows.com",
 )
-_STATES = {"once": "allowed_once", "hour": "allowed_hour", "deny": "denied"}
+_STATES = {"once": "allowed_once", "grant": "allowed_grant", "deny": "denied"}
 
 
 class PhoneError(RuntimeError):
@@ -191,17 +191,23 @@ class Store:
         text = json.dumps(
             {"salt": _encode(self._salt), "nonce": _encode(nonce), "data": _encode(sealed)}
         )
-        _ensure_private_directory(self.path.parent)
-        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".phone-")
-        try:
-            with os.fdopen(fd, "w", encoding="ascii") as target:
-                target.write(text + "\n")
-                target.flush()
-                os.fsync(target.fileno())
-            os.replace(name, self.path)
-        except BaseException:
-            os.unlink(name)
-            raise
+        write_private(self.path, text + "\n")
+
+
+def write_private(path, text):
+    """Replace the file at ``path`` at once; only this user can read it."""
+    path = Path(path)
+    _ensure_private_directory(path.parent)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as target:
+            target.write(text)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(name, path)
+    except BaseException:
+        os.unlink(name)
+        raise
 
 
 class Question:
@@ -275,7 +281,7 @@ def _checked_subscription(value):
     return {"endpoint": value["endpoint"], "p256dh": key, "auth": auth}
 
 
-def _send_push(subscription, vapid_key, message, seconds):
+def send_push(subscription, vapid_key, message, seconds):
     """Encrypt ``message`` for the phone and hand it to its push service."""
     body = http_ece.encrypt(
         json.dumps(message).encode("utf-8"),
@@ -310,39 +316,18 @@ def _new_vapid_key():
     return _encode(number.to_bytes(32, "big"))
 
 
-class Phone:
-    """The page server and the connected devices, a phone or others.
+class _Page:
+    """The local HTTP server of the page, which the HTTPS proxy talks to."""
 
-    ``data`` is what ``Store.load`` returned, or None to start with no device.
-    Between ``begin_pairing`` and ``end_pairing`` the first new device that
-    registers a key becomes the candidate, shows a code, and counts only after
-    ``accept``.
-    """
-
-    def __init__(self, store, data=None, url=None, port=None):
-        self._store = store
-        self._data = _with_devices(data) if data else None
-        self._pairing = False
-        self.url = page_address(data["url"] if data else url)
-        self.port = data["port"] if data else port or DEFAULT_PORT
+    def _set_address(self, url, port):
+        self.url = page_address(url)
+        self.port = port
         parts = urlsplit(self.url)
         self.origin = f"{parts.scheme}://{parts.netloc}"
         self.base = parts.path
         self._secure = parts.scheme == "https"
-        self._vapid = data["vapid"] if data else _new_vapid_key()
-        self._fido = Fido2Server(
-            PublicKeyCredentialRpEntity(name="KeePassBro", id=parts.hostname),
-            verify_origin=lambda origin: origin == self.origin,
-        )
-        self._lock = threading.RLock()
-        self._registrations = {}
-        self._candidate = None
-        self._candidate_ready = threading.Event()
-        self._question = None
-        self._results = {}
         self._server = None
-
-    # The broker's side.
+        return parts
 
     def start(self):
         try:
@@ -358,6 +343,57 @@ class Phone:
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
+
+class LockedPage(_Page):
+    """The page while the database is locked: it only says so."""
+
+    def __init__(self, url, port):
+        self._set_address(url, port)
+
+    def page_state(self, _cookie, user_agent=None):
+        return {"phase": "locked", "device": _device_kind(user_agent)[3]}
+
+    def request(self, _cookie, _question_id):
+        return {"state": "expired"}
+
+    def _refuse(self, *_args):
+        raise _Refused(409, "KeePassBro is locked.")
+
+    pair_begin = pair_finish = update_push = _refuse
+    deny = allow_begin = allow_finish = _refuse
+
+
+class Phone(_Page):
+    """The page server and the connected devices, a phone or others.
+
+    ``data`` is what ``Store.load`` returned, or None to start with no device.
+    Between ``begin_pairing`` and ``end_pairing`` the first new device that
+    registers a key becomes the candidate, shows a code, and counts only after
+    ``accept``.
+    """
+
+    def __init__(self, store, data=None, url=None, port=None):
+        self._store = store
+        self._data = _with_devices(data) if data else None
+        self._pairing = False
+        self.connect_command = None  # None: with a key in the terminal.
+        self.on_change = None  # Called with this object when devices change.
+        parts = self._set_address(
+            data["url"] if data else url, data["port"] if data else port or DEFAULT_PORT
+        )
+        self._vapid = data["vapid"] if data else _new_vapid_key()
+        self._fido = Fido2Server(
+            PublicKeyCredentialRpEntity(name="KeePassBro", id=parts.hostname),
+            verify_origin=lambda origin: origin == self.origin,
+        )
+        self._lock = threading.RLock()
+        self._registrations = {}
+        self._candidate = None
+        self._candidate_ready = threading.Event()
+        self._question = None
+        self._results = {}
+
+    # The broker's side.
 
     @property
     def connected(self):
@@ -382,7 +418,9 @@ class Phone:
         with self._lock:
             return [
                 (device["id"], name, device["since"])
-                for device, name in zip(self._data["devices"], self.names())
+                for device, name in zip(
+                    self._data["devices"] if self._data else (), self.names()
+                )
             ]
 
     def allow_text(self):
@@ -406,6 +444,8 @@ class Phone:
         if not self._candidate_ready.wait(timeout):
             return None
         with self._lock:
+            if self._candidate is None:
+                return None
             _mark, _name, article, noun = self._candidate["kind"]
             return self._candidate["code"], article, noun
 
@@ -428,6 +468,13 @@ class Phone:
             self.refuse()
             return self.names()[-1]
 
+    def accept_code(self, code):
+        """Connect the candidate that showed ``code``; return its name or None."""
+        with self._lock:
+            if self._candidate is None or self._candidate["code"] != code:
+                return None
+            return self.accept()
+
     def disconnect(self, device_id):
         """Forget a device; the last one stays, or nothing could allow."""
         with self._lock:
@@ -445,6 +492,21 @@ class Phone:
         }
         self._store.save(data)
         self._data = data
+        if self.on_change is not None:
+            self.on_change(self)
+
+    def push_data(self):
+        """Return what is needed to notify the devices, and no more."""
+        with self._lock:
+            return {
+                "url": self.url,
+                "port": self.port,
+                "vapid": self._vapid,
+                "devices": [
+                    {"name": name, "push": device["push"]}
+                    for device, name in zip(self._data["devices"], self.names())
+                ],
+            }
 
     def refuse(self):
         with self._lock:
@@ -466,12 +528,18 @@ class Phone:
         """
         with self._lock:
             targets = list(zip(self.names(), (d["push"] for d in self._data["devices"])))
-        message = {"id": question.id, "text": question.view["title"]}
+        view = question.view
+        message = {
+            "id": question.id,
+            "title": view["title"],
+            "text": view["text"],
+            "quick": not view.get("careful"),
+        }
         seconds = question.deadline - time.monotonic()
 
         def send(name, push):
             try:
-                _send_push(push, self._vapid, message, seconds)
+                send_push(push, self._vapid, message, seconds)
             except Exception:
                 on_push_failure(question, name)
 
@@ -522,7 +590,11 @@ class Phone:
                     "waiting": question.id if waiting else None,
                 }
             if not self._pairing:
-                return {"phase": "stranger", "device": noun}
+                return {
+                    "phase": "stranger",
+                    "device": noun,
+                    "command": self.connect_command,
+                }
             if self._knows(cookie, self._candidate):
                 return {"phase": "confirm", "device": noun, "code": self._candidate["code"]}
             return {"phase": "pair", "device": noun, "push_key": self._push_key()}
@@ -533,7 +605,7 @@ class Phone:
 
     def _require_pairing(self):
         if not self._pairing:
-            raise _Refused(403, "The broker is not connecting devices now.")
+            raise _Refused(403, "Too late to connect. Start again on the computer.")
         if self._candidate is not None:
             raise _Refused(409, "Another device is connecting. Refuse it in the terminal first.")
 

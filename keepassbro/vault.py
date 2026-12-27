@@ -1,5 +1,6 @@
 """Read and resolve entries in a KeePass database."""
 
+import io
 from pathlib import Path
 
 from pykeepass import PyKeePass
@@ -19,7 +20,7 @@ class Ambiguous(LookupError):
 
 _STANDARD_FIELDS = ("password", "username", "url", "notes")
 
-# KeePass tag of an entry that is never given out for an hour.
+# KeePass tag of an entry that is never given out for 15 minutes.
 ONCE_TAG = "keepassbro-once"
 _TAG_PREFIX = "keepassbro"
 
@@ -139,3 +140,8 @@ class Vault:
         if value is None:
             raise NoSuchField("field does not exist or has no value")
         return value
+
+
+def open_vault(database, password):
+    """Open a vault from the bytes of a KeePass file."""
+    return Vault(PyKeePass(io.BytesIO(database), password=password))

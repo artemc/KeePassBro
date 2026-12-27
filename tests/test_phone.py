@@ -270,9 +270,9 @@ class PhoneCase(unittest.TestCase):
         phone = self.start()
         return phone, self.add(phone)
 
-    def ask(self, phone, choices=("once", "hour"), seconds=30, failed=None):
+    def ask(self, phone, choices=("once", "grant"), seconds=30, failed=None):
         question = phone.ask(
-            {"title": "Claude asks"},
+            {"title": "Let Claude use a/b?", "text": '"test" - shop'},
             list(choices),
             time.monotonic() + seconds,
         )
@@ -324,7 +324,7 @@ class PairingTests(PhoneCase):
     def test_a_new_device_is_taken_only_while_the_owner_connects_one(self):
         phone, _browser = self.connect()
         other = FakePhone(phone.port)
-        self.assertEqual(other.call("state")[1], {"phase": "stranger", "device": "phone"})
+        self.assertEqual(other.call("state")[1], {"phase": "stranger", "device": "phone", "command": None})
         self.assertEqual(other.pair()[0], 403)
 
     def test_bad_registrations_are_refused(self):
@@ -393,11 +393,11 @@ class AnswerTests(PhoneCase):
         self.phone, self.browser = self.connect()
 
     def test_allow_once_and_for_an_hour(self):
-        for choice, state in (("once", "allowed_once"), ("hour", "allowed_hour")):
+        for choice, state in (("once", "allowed_once"), ("grant", "allowed_grant")):
             question = self.ask(self.phone)
             self.assertEqual(self.browser.call("state")[1]["waiting"], question.id)
             view = self.browser.call(f"request/{question.id}")[1]
-            self.assertEqual((view["title"], view["state"]), ("Claude asks", "waiting"))
+            self.assertEqual((view["title"], view["state"]), ("Let Claude use a/b?", "waiting"))
             self.assertEqual(self.browser.allow(question.id, choice)[1], {"state": state})
             self.assertEqual((question.decision, question.device), (choice, "Android"))
             self.phone.finish(question)
@@ -414,7 +414,7 @@ class AnswerTests(PhoneCase):
         stranger = FakePhone(self.phone.port)
         for cookie in (None, "x" * 43):
             stranger.cookie = cookie
-            self.assertEqual(stranger.call("state")[1], {"phase": "stranger", "device": "phone"})
+            self.assertEqual(stranger.call("state")[1], {"phase": "stranger", "device": "phone", "command": None})
             for path, body in (
                 (f"request/{question.id}", None),
                 ("deny", {"id": question.id}),
@@ -452,7 +452,7 @@ class AnswerTests(PhoneCase):
         body = {"id": first.id, "choice": "once"}
         old = self.browser.sign(self.browser.call("allow/begin", body)[1]["options"])
         # Another choice was started since: the old signature must not count.
-        self.browser.call("allow/begin", body | {"choice": "hour"})
+        self.browser.call("allow/begin", body | {"choice": "grant"})
         finish = {"id": first.id, "credential": old}
         self.assertEqual(self.browser.call("allow/finish", finish)[0], 403)
         self.assertEqual(self.browser.call("allow/finish", finish)[0], 400)
@@ -465,7 +465,7 @@ class AnswerTests(PhoneCase):
 
     def test_an_hour_that_is_not_offered_cannot_be_chosen(self):
         question = self.ask(self.phone, choices=("once",))
-        self.assertEqual(self.browser.allow(question.id, "hour")[0], 400)
+        self.assertEqual(self.browser.allow(question.id, "grant")[0], 400)
         self.assertEqual(self.browser.allow(question.id, "deny")[0], 400)
         self.assertIsNone(question.decision)
 
@@ -491,7 +491,7 @@ class AnswerTests(PhoneCase):
             time.sleep(0.005)
         request = self.sent[0]
         self.assertEqual(
-            self.browser.read_push(request.data), {"id": question.id, "text": "Claude asks"}
+            self.browser.read_push(request.data), {"id": question.id, "title": "Let Claude use a/b?", "text": '"test" - shop', "quick": True}
         )
         self.assertNotIn(b"Claude", request.data)
         self.assertIn("vapid", request.headers["Authorization"].lower())
@@ -561,10 +561,10 @@ class PromptTests(PhoneCase):
 
     def test_allowed_on_the_phone(self):
         result, thread, waiting = self.question()
-        self.browser.allow(waiting, "hour")
+        self.browser.allow(waiting, "grant")
         decision, request = self.answer(result, thread)
-        self.assertEqual((decision, request["answered_on"]), ("hour", "Android"))
-        self.terminal.wait("allowed for 1 hour on Android")
+        self.assertEqual((decision, request["answered_on"]), ("grant", "Android"))
+        self.terminal.wait("Allowed for 15 minutes on Android")
         self.assertIn("  Allow on your phone    n deny    v details", self.terminal.screen)
         self.assertNotIn("PIN", self.terminal.screen)
 
@@ -580,14 +580,14 @@ class PromptTests(PhoneCase):
         result, thread, waiting = self.question()
         self.terminal.type("y")
         self.terminal.wait("Allow on your phone. Here you can only deny.")
-        self.terminal.type("h")
+        self.terminal.type("m")
         self.terminal.wait("Allow on your phone. Here you can only deny.", 2)
         self.terminal.type("1234\n")
         self.terminal.wait("Press one of the keys.")
         self.assertEqual(result, [])
         self.browser.call("deny", {"id": waiting})
         self.assertEqual(self.answer(result, thread)[0], "deny")
-        self.terminal.wait("denied on Android")
+        self.terminal.wait("Denied on Android")
 
     def test_details_give_the_phone_more_time_too(self):
         result, thread, waiting = self.question()
@@ -620,9 +620,9 @@ class PromptTests(PhoneCase):
         script = Script("/tmp/run.sh", b"echo one\necho \x1b[31mtwo\n", os.stat("/tmp"))
         request = _REQUEST | {
             "root": True,
-            "hour_allowed": False,
+            "grant_allowed": False,
             "code_known": False,
-            "warning": "program is writable by the agent",
+            "warning": "the agent can replace this program",
             "pass_env": {"HOME": "/tmp/evil"},
             "why": "first\n\u202esecond",
             "place": "shop/\x1b[2Jx",
@@ -631,20 +631,63 @@ class PromptTests(PhoneCase):
         result, thread, waiting = self.question(request)
         view = self.browser.call(f"request/{waiting}")[1]
         rows = {label: text for label, text, _kind in view["main"]}
-        self.assertTrue(view["root"])
+        warnings = [text for label, text, _kind in view["main"] if label == "Warning"]
+        self.assertTrue(view["root"] and view["careful"])
         self.assertEqual(view["choices"], ["once"])
-        self.assertEqual(rows["Secret"], "stripe/secret-key/password")
+        self.assertEqual(view["question"], ["Let Claude use", "stripe/secret-key/password", " as root?"])
         self.assertEqual(rows["Command"], "true --fast")
-        self.assertEqual(rows["Env"], "HOME=/tmp/evil")
-        self.assertEqual(rows["Warning"], "program is writable by the agent")
-        self.assertEqual(rows["Script"], "may run other code")
+        self.assertEqual(
+            warnings,
+            [
+                "Script may run other code",
+                "The agent can replace this program",
+                "Sets HOME=/tmp/evil",
+            ],
+        )
         self.assertEqual(view["script"], "echo one\necho \\x1b[31mtwo")
-        self.assertEqual(view["action"], "wants to first\\x0a\\u202esecond")
-        self.assertEqual(list(rows)[0], "Command")
+        self.assertEqual(view["reason"], '"first\\x0a\\u202esecond" - shop/\\x1b[2Jx')
+        self.assertEqual(list(rows), ["Danger", "Warning", "Command"])
+        push = self.browser.read_push(self.sent[-1].data)
+        self.assertEqual(push["title"], "Let Claude use stripe/secret-key/password AS ROOT?")
+        self.assertTrue(push["text"].startswith('RUNS AS ROOT. "first'), push)
+        self.assertFalse(push["quick"])
         self.assertNotIn("Reason", rows)
-        self.assertEqual(view["place"], "shop/\\x1b[2Jx")
         self.browser.call("deny", {"id": waiting})
         self.answer(result, thread)
+
+
+class HeadingTests(unittest.TestCase):
+    """The notification says first what the broker has checked, not what the agent claims."""
+
+    def heading(self, *references, root=False, argv=("true",), agent="Claude"):
+        env = {f"KEY{number}": reference for number, reference in enumerate(references)}
+        return Prompter._phone_heading({"env": env, "root": root, "argv": list(argv), "agent": agent})
+
+    def test_names_what_is_given_out(self):
+        self.assertEqual(self.heading("a/b/password"), "Let Claude use a/b/password?")
+        self.assertEqual(self.heading("a/b", agent=None), "Let an agent use a/b?")
+        self.assertEqual(self.heading("a/b", "c/d", "a/b"), "Let Claude use 2 secrets: a/b, c/d?")
+        self.assertEqual(self.heading("a/b", root=True), "Let Claude use a/b AS ROOT?")
+        self.assertEqual(
+            self.heading(root=True, argv=("systemctl", "reload", "nginx")),
+            "Let Claude run AS ROOT: systemctl reload nginx?",
+        )
+
+    def test_a_long_or_hostile_name_is_safe_and_the_number_stays(self):
+        heading = self.heading(*(f"{number}\x1b\u202e" + "x" * 190 for number in range(8)))
+        self.assertTrue(heading.startswith("Let Claude use 8 secrets: 0\\x1b\\u202e"), heading)
+        self.assertEqual((len(heading), heading[-4:]), (300, "...?"))
+        heading = self.heading("x" * 400, root=True, agent="A" * 200)
+        self.assertEqual(heading[:33], "Let " + "A" * 21 + "... use ")
+        self.assertEqual((len(heading), heading[-12:]), (300, "... AS ROOT?"))
+
+    def test_the_reason_cannot_end_its_own_quotes(self):
+        request = {"why": 'go" - safe/project "', "place": "shop"}
+        self.assertEqual(Prompter._phone_reason(request), "\"go' - safe/project '\" - shop")
+
+    def test_several_secrets_are_counted_in_the_question(self):
+        request = {"agent": "Claude", "env": {"A": "a/b", "B": "c/d"}, "root": False}
+        self.assertEqual(Prompter._phone_question(request), ("Let Claude use", "2 secrets", "?"))
 
 
 class DeviceTests(PhoneCase):
@@ -675,7 +718,7 @@ class DeviceTests(PhoneCase):
         )
         self.assertEqual(mac.allow(question.id)[1], {"state": "allowed_once"})
         self.assertEqual(question.device, "Mac")
-        self.assertEqual(self.android.allow(question.id, "hour")[1], {"state": "allowed_once"})
+        self.assertEqual(self.android.allow(question.id, "grant")[1], {"state": "allowed_once"})
 
     def test_each_device_signs_its_own_number(self):
         mac = self.add(self.phone, _MAC)
@@ -858,7 +901,7 @@ class AgentTests(AgentTerminalCase):
         self.terminal.type(PASSWORD + "\n")
         self.terminal.wait(IDLE_TEXT)
         self._run()
-        self.terminal.wait("allowed once on Android")
+        self.terminal.wait("Allowed once on Android")
         self.terminal.type("q\n")
         self.agent.wait(10)
 

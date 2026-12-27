@@ -32,7 +32,7 @@ _FAMILIES = (
 )
 # Options known to load no other code: letters without a value, letters with a
 # value, long options. After any other option the script counts as unknown, so
-# a missing entry costs the owner an hour grant and never hides code.
+# a missing entry costs the owner a 15-minute grant and never hides code.
 _OPTIONS = {
     "shell": (
         "abefhkmnptuvxBCEHPT",
@@ -235,7 +235,7 @@ def _shebang_family(script):
     return (family, letters) if argument == script.path else unknown
 
 
-def _hour_allowed(family, letters, script, names):
+def _grant_allowed(family, letters, script, names):
     """True if ``family`` started on ``script`` runs no other code by itself."""
     risky = {
         name
@@ -261,9 +261,9 @@ def _hour_allowed(family, letters, script, names):
 
 
 def identify(argv, executable, cwd, names=()):
-    """Return ``(script, hour_allowed)`` for a command.
+    """Return ``(script, grant_allowed)`` for a command.
 
-    ``script`` is a ``Script`` or None. ``hour_allowed`` is False when an
+    ``script`` is a ``Script`` or None. ``grant_allowed`` is False when an
     interpreter may run code outside that file, for example ``sh -c`` or an
     unknown option: a grant is bound to the script content, so it would not
     notice a change of the other code. ``executable`` is a resolved path,
@@ -276,7 +276,7 @@ def identify(argv, executable, cwd, names=()):
         return None, False
     if script is not None:
         family, letters = _shebang_family(script)
-        return script, _hour_allowed(family, letters, script, names)
+        return script, _grant_allowed(family, letters, script, names)
     family = _family(executable, argv[0])
     if family is None:
         return None, True
@@ -289,4 +289,4 @@ def identify(argv, executable, cwd, names=()):
         return None, False
     # A leading "-" starts a login shell, which reads its profile files.
     allowed = _in_system_directory(argv[0]) and not argv[0].startswith("-")
-    return script, allowed and _hour_allowed(family, letters, script, names)
+    return script, allowed and _grant_allowed(family, letters, script, names)

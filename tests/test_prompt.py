@@ -11,13 +11,14 @@ import unittest
 from unittest.mock import patch
 
 from keepassbro import term
+from keepassbro import prompt
 from keepassbro.prompt import DECISION_TEXT, Pin, Prompter, valid_pin
 
 
 _PIN_TEXT = "Fake-PIN-7391"
 _PIN = Pin(_PIN_TEXT)
 _ONCE = f"y{_PIN_TEXT}\n"
-_HOUR = f"h{_PIN_TEXT}\n"
+_GRANT = f"m{_PIN_TEXT}\n"
 
 
 class _PromptOutput(io.StringIO):
@@ -122,10 +123,10 @@ class PrompterTests(unittest.TestCase):
         )
 
     def test_choices_map_to_decisions(self):
-        self.output.responses = ["n\n", _ONCE, _HOUR]
+        self.output.responses = ["n\n", _ONCE, _GRANT]
 
         with self._answer_when_reading():
-            for expected in ("deny", "once", "hour"):
+            for expected in ("deny", "once", "grant"):
                 with self.subTest(expected=expected):
                     self.assertEqual(
                         Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request),
@@ -133,13 +134,17 @@ class PrompterTests(unittest.TestCase):
                     )
 
     def test_invalid_answer_reprompts_until_valid(self):
-        self.output.responses = ["maybe\n" + _ONCE]
+        self.output.responses = ["other\n" + _ONCE]
 
         with self._answer_when_reading():
             self.assertEqual(
                 Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request), "once"
             )
         self.assertIn("Press one of the keys.\n  > ", self.output.getvalue())
+
+    def test_age_of_a_script_names_its_unit(self):
+        for seconds, text in ((5, "5 s"), (300, "5 min"), (18000, "5 h"), (432000, "5 d")):
+            self.assertEqual(prompt._age_text(seconds), text)
 
     def test_timeout_denies_with_message(self):
         started = time.monotonic()
@@ -148,7 +153,7 @@ class PrompterTests(unittest.TestCase):
 
         self.assertEqual(result, "timeout")
         self.assertLess(time.monotonic() - started, 1)
-        self.assertTrue(self.output.getvalue().endswith("timed out - denied\n"))
+        self.assertRegex(self.output.getvalue(), r"No answer - denied  \d\d:\d\d\n\Z")
 
     def test_late_input_is_flushed_before_next_request(self):
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=0.02)
@@ -159,7 +164,7 @@ class PrompterTests(unittest.TestCase):
 
         output = self.output.getvalue()
         self.assertEqual(output.count(DECISION_TEXT), 2)
-        self.assertEqual(output.count("timed out - denied\n"), 2)
+        self.assertEqual(output.count("No answer - denied  "), 2)
 
     def test_input_available_after_deadline_is_denied(self):
         monotonic_values = iter((10.0, 130.1))
@@ -176,7 +181,7 @@ class PrompterTests(unittest.TestCase):
             result = Prompter(self.input, self.output, pin=_PIN, timeout=120).ask(self.request)
 
         self.assertEqual(result, "timeout")
-        self.assertIn("timed out - denied\n", self.output.getvalue())
+        self.assertIn("No answer - denied  ", self.output.getvalue())
 
     def test_tty_input_is_flushed_after_question_is_written(self):
         self.output.responses = ["n\n"]
@@ -218,7 +223,7 @@ class PrompterTests(unittest.TestCase):
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
 
         prompt = self.output.getvalue()
-        self.assertRegex(prompt, r"\n  An agent wants to renew the domain +\d{2}:\d{2}\n\n")
+        self.assertRegex(prompt, r"\n  An agent wants to renew the domain\n\n")
         labels = [line.split()[0] for line in prompt.splitlines() if line.startswith("  ")]
         self.assertEqual(labels[:5], ["An", "Command", "Secret", "n", ">"])
         self.assertIn("Secret   porkbun/api-key/password", prompt)
@@ -239,7 +244,7 @@ class PrompterTests(unittest.TestCase):
         text = header(agent="Claude", place="shop/fix-dns", request_number=7)
         self.assertRegex(
             text,
-            r"^\n  Claude \[shop/fix-dns\] wants to renew the domain +\d{2}:\d{2}\n\n$",
+            r"^\n  Claude \[shop/fix-dns\] wants to renew the domain\n\n$",
         )
         forged = header(agent="Claude", place="x] asks\n\x1b[31m[")
         self.assertIn(r"[x) asks\x0a\x1b(31m(] wants to renew", forged)
@@ -248,7 +253,7 @@ class PrompterTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1], "    renew the domain")
         self.assertTrue(all(len(row) <= 72 for row in rows))
-        self.assertRegex(rows[0], r"\[project/b+\.\.\.b+-end\] wants to  \d{2}:\d{2}$")
+        self.assertRegex(rows[0], r"\[project/b+\.\.\.b+-end\] wants to$")
 
     def test_reason_cannot_look_like_a_field_or_push_the_question_away(self):
         prompter = Prompter(self.input, self.output, pin=_PIN)
@@ -320,7 +325,7 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(request)
 
         prompt = self.output.getvalue()
-        self.assertIn("\x1b[33mHOME=/home/client\x1b[0m", prompt)
+        self.assertIn("\x1b[33m!\x1b[0m HOME=/home/client", prompt)
         self.assertIn(r"API_REGION=east\x1b[31m", prompt)
         self.assertNotIn("east" + "\x1b[31m", prompt)
 
@@ -359,14 +364,14 @@ class PrompterTests(unittest.TestCase):
         self.output.responses = ["n\n"]
         request = dict(
             self.request,
-            warning="program is writable by the agent, h does not protect",
+            warning="the agent can replace this program, even after you allow it",
         )
 
         with self._answer_when_reading():
             Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(request)
 
         self.assertIn(
-            "Warning  program is writable by the agent, h does not protect\n",
+            "Warning  ! the agent can replace this program, even after you allow it\n",
             self.output.getvalue(),
         )
 
@@ -466,7 +471,7 @@ class PrompterTests(unittest.TestCase):
             env={f"SECRET_{index}": "reference/" + "r" * 100 for index in range(8)},
             pass_env={f"REGION_{index}": "v" * 56 for index in range(8)},
             argv=["tool", "x" * 295],
-            warning="program is writable by the agent, h does not protect",
+            warning="the agent can replace this program, even after you allow it",
         )
         command = shlex.join(request["argv"])
         self.assertEqual(len(command), 300)
@@ -481,7 +486,7 @@ class PrompterTests(unittest.TestCase):
         visible = "\n".join(rows[-24:])
         self.assertIn("Command", visible)
         self.assertIn("300 chars", visible)
-        self.assertIn("n deny    y allow once    h allow for 1 hour    v details", visible)
+        self.assertIn("n deny    y allow once    m allow for 15 min    v details", visible)
         self.assertLessEqual(max(_columns(row) for row in rows), 60)
 
     def test_urgent_status_survives_a_full_queue(self):
@@ -502,8 +507,8 @@ class PrompterTests(unittest.TestCase):
                 request = dict(self.request, once_only=["TOKEN"] if tagged else [])
                 output = prompter._render(request)
                 details = prompter._render_details(request)
-                self.assertEqual("tagged keepassbro-once, 1 hour is not offered: TOKEN" in " ".join(details.split()), tagged)
-                self.assertEqual("h allow for 1 hour" in output, not tagged)
+                self.assertEqual("tagged keepassbro-once, 15 minutes are not offered: TOKEN" in " ".join(details.split()), tagged)
+                self.assertEqual("m allow for 15 min" in output, not tagged)
                 self.assertNotIn("not identified", output)
 
     def test_wide_text_wraps_every_field_under_its_label_column(self):
@@ -546,7 +551,7 @@ class PrompterTests(unittest.TestCase):
 
         choices = [line.strip() for line in rendered.splitlines()]
         self.assertIn("n deny    y allow once", choices)
-        self.assertIn("h allow for 1 hour    v details", choices)
+        self.assertIn("m allow for 15 min    v details", choices)
         self.assertLessEqual(max(_columns(line) for line in rendered.splitlines()), 40)
 
     def test_lone_surrogate_is_escaped_for_terminal(self):
@@ -601,7 +606,7 @@ class PrompterTests(unittest.TestCase):
                 )
 
     def test_concurrent_requests_are_serialized_in_prompt_order(self):
-        self.output.responses = [_ONCE, _HOUR]
+        self.output.responses = [_ONCE, _GRANT]
         prompter = Prompter(self.input, self.output, pin=_PIN, timeout=1)
         results = []
         first = threading.Thread(target=lambda: results.append(prompter.ask(self.request)))
@@ -618,7 +623,7 @@ class PrompterTests(unittest.TestCase):
 
         self.assertFalse(first.is_alive())
         self.assertFalse(second.is_alive())
-        self.assertCountEqual(results, ["once", "hour"])
+        self.assertCountEqual(results, ["once", "grant"])
         prompt = self.output.getvalue()
         self.assertEqual(prompt.count(DECISION_TEXT), 2)
         self.assertEqual(prompt.count("wants to renew the domain"), 2)
@@ -649,7 +654,7 @@ class PrompterTests(unittest.TestCase):
         output = self.output.getvalue()
         second_header = output.index("wants to")
         second_decision = output.index(DECISION_TEXT, second_header)
-        second_outcome = output.index("\u2713 allowed once")
+        second_outcome = output.index("\u2713 Allowed once")
         first_status = output.index("\u2022 first command finished")
         self.assertNotIn(
             "first command finished", output[second_header:second_outcome]
@@ -659,17 +664,17 @@ class PrompterTests(unittest.TestCase):
 
     def test_outcome_line_is_written_after_each_decision(self):
         for answer, text in (
-            ("n\n", "\u2717 denied"),
-            (_ONCE, "\u2713 allowed once"),
-            (_HOUR, "\u2713 allowed for 1 hour"),
+            ("n\n", "\u2717 Denied"),
+            (_ONCE, "\u2713 Allowed once"),
+            (_GRANT, "\u2713 Allowed for 15 minutes"),
         ):
             with self.subTest(answer=answer):
                 self.output.responses = [answer]
                 with self._answer_when_reading():
                     Prompter(self.input, self.output, pin=_PIN, timeout=1).ask(self.request)
                 mark, message = text.split(" ", 1)
-                self.assertTrue(
-                    self.output.getvalue().endswith(f"\n  {mark} {message}\n")
+                self.assertRegex(
+                    self.output.getvalue(), rf"\n  {mark} {message}  \d\d:\d\d\n\Z"
                 )
 
     def test_late_line_names_its_request_by_time(self):
@@ -710,8 +715,8 @@ class PrompterTests(unittest.TestCase):
             prompter.ask(request)
 
         prompt = self.output.getvalue()
-        self.assertIn(r"wants to approve\x1b[31m ", prompt)
-        self.assertIn("  \x1b[31m\u2717\x1b[0m denied", prompt)
+        self.assertIn("wants to approve\\x1b[31m\n", prompt)
+        self.assertIn("  \x1b[31m\u2717\x1b[0m Denied", prompt)
         self.assertNotIn("\x1b[1", prompt)
 
     def test_granted_run_is_shown_as_one_line(self):
@@ -721,7 +726,7 @@ class PrompterTests(unittest.TestCase):
         output = self.output.getvalue()
         self.assertRegex(
             output,
-            r"^  \d{2}:\d{2}:\d{2} auto-allowed \(1h grant\) "
+            r"^  \d{2}:\d{2}:\d{2} auto-allowed \(15 min grant\) "
             r"\[PORKBUN_KEY\]: 'run\\x1b\[31m'\n$",
         )
         self.assertNotIn("Decision", output)

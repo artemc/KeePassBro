@@ -3,6 +3,7 @@
 from datetime import datetime
 import hashlib
 import hmac
+import math
 import os
 import re
 import pwd
@@ -17,7 +18,6 @@ import unicodedata
 from keepassbro import term
 from keepassbro.term import BOLD as _BOLD, CYAN as _CYAN, DIM as _DIM
 from keepassbro.term import GREEN as _GREEN, RED as _RED
-from keepassbro.term import SOFT_YELLOW as _SOFT_YELLOW
 from keepassbro.term import YELLOW as _YELLOW, hidden_input, paint, paint_keys
 from keepassbro.term import status_line
 from keepassbro.term import set_title, use_color
@@ -49,12 +49,13 @@ IDLE_TITLE = "KeePassBro"
 # Plain ASCII, so that every font can show it.
 QUESTION_TITLES = ("[?] KeePassBro", "[ ] KeePassBro")
 _BLINK_SECONDS = 1
+_COUNTDOWN_WIDTH = 60  # The row must not wrap.
 IDLE_TEXT = "Waiting for requests. Type ? for commands, Ctrl+C to stop."
 IDLE_KEYS = ("?", "Ctrl+C")
 LOCKED_TEXT = "locked after wrong PINs - type u to unlock"
 _PIN_PROMPTS = {
     "once": "PIN to allow once (n: deny): ",
-    "hour": "PIN to allow for 1 HOUR (n: deny): ",
+    "grant": "PIN to allow for 15 min (n: deny): ",
 }
 # After a wrong key, typing is ignored until Enter or a pause this long, so
 # that the rest of a word or an escape sequence is not taken for a choice.
@@ -67,21 +68,26 @@ MAX_VIEW_EXTENSIONS = 3
 _MAX_PHONE_FIELD = 2000
 # A push message holds about 4 KB; one character may take 12 bytes of it.
 _MAX_PHONE_TITLE = 300
+_MAX_PHONE_AGENT = 24
 _MAX_PHONE_SCRIPT = 100_000
 DECISION_TEXT = "  > "
 
 _CHOICES = (("n", "deny"), ("y", "allow once"))
-_HOUR_CHOICE = ("h", "allow for 1 hour")
+_GRANT_CHOICE = ("m", "allow for 15 min")
 _VIEW_CHOICE = ("v", "details")
 
 
 _OUTCOMES = {
-    "deny": ("\u2717 denied", _RED),
-    "once": ("\u2713 allowed once", _GREEN),
-    "hour": ("\u2713 allowed for 1 hour", _GREEN),
-    "timeout": ("\u2717 timed out - denied", _RED),
-    "bad_pin": ("\u2717 wrong PIN - denied", _RED),
+    "deny": ("\u2717 Denied", _RED),
+    "once": ("\u2713 Allowed once", _GREEN),
+    "grant": ("\u2713 Allowed for 15 minutes", _GREEN),
+    "timeout": ("\u2717 No answer - denied", _RED),
+    "bad_pin": ("\u2717 Wrong PIN - denied", _RED),
 }
+
+
+def attempts_left(count):
+    return f"{count} attempt{'' if count == 1 else 's'} left"
 
 
 def _age_text(seconds):
@@ -132,7 +138,7 @@ class Pin:
 
 
 class Prompter:
-    """Ask the owner to deny, allow once, or allow for an hour.
+    """Ask the owner to deny, allow once, or allow for 15 minutes.
 
     ``request`` is a mapping containing ``pid``, ``parent_cmdline`` (an argv
     sequence or an already formatted string), ``cwd``, ``exe`` (the resolved
@@ -143,14 +149,14 @@ class Prompter:
     ``agent`` and ``place`` say in the header who asks and from where. An
     optional ``script`` (a ``keepassbro.script.Script``) is described in the
     question and shown in full by the answer ``v``. Content other than that
-    approved last time for the same path is marked. ``hour_allowed=False``
-    takes the hour choice away because of the command, ``once_only``
+    approved last time for the same path is marked. ``grant_allowed=False``
+    takes the grant choice away because of the command, ``once_only``
     (names of secrets) because the owner tagged their entries in KeePass.
 
     The owner presses one key, which is shown: ``n`` denies at once, ``y``
-    (once) and ``h`` (an hour) ask for the PIN on a hidden line that names the
+    (once) and ``m`` (15 minutes) ask for the PIN on a hidden line that names the
     choice. Another process can type into the terminal, so a choice may only be
-    lowered: ``y`` or ``n`` on the PIN line replaces ``h``, but ``h`` is refused
+    lowered: ``y`` or ``n`` on the PIN line replaces ``m``, but ``m`` is refused
     after ``y``. Without ``pin`` nothing can be approved. A wrong PIN is a
     wrong attempt; after ``MAX_PIN_ATTEMPTS`` in one
     request it is denied as ``bad_pin``. ``LOCK_AFTER_BAD_PIN_REQUESTS`` such
@@ -191,6 +197,7 @@ class Prompter:
         self._rejection_batch = None
         self._rejection_timer = None
         self._count = 0
+        self._answer_line = ""  # The row the cursor is on during a question.
         self._asked = {}  # Number of a recent question -> its time on the screen.
         self._color = self._use_color(output)
 
@@ -224,10 +231,10 @@ class Prompter:
         """
         key = text.strip()
         key = key.lower() if key.isascii() else key
-        return key if key in ("n", "y", "h", "v") else None
+        return key if key in ("n", "y", "m", "v") else None
 
     def ask(self, request):
-        """Return ``deny``, ``once``, ``hour``, ``timeout``, ``bad_pin`` or ``locked``.
+        """Return ``deny``, ``once``, ``grant``, ``timeout``, ``bad_pin`` or ``locked``.
 
         ``locked`` means approvals were closed before this question could be
         shown; the question is then not shown at all.
@@ -249,7 +256,7 @@ class Prompter:
                 try:
                     rendered = self._render(prompt_request)
                     body, decision_line = rendered.rsplit("\n", 1)
-                    hour_allowed = self._hour_offered(prompt_request)
+                    grant_allowed = self._grant_offered(prompt_request)
                     with self._display_lock:
                         self._interaction_active = True
                         self.output.write(body + "\n")
@@ -257,6 +264,7 @@ class Prompter:
                     self._pause_after_previous_question()
                     with self._display_lock:
                         self.output.write(decision_line)
+                        self._answer_line = decision_line
                         if self.output.isatty():
                             # The terminal decides whether this is a sound, a
                             # notification or nothing.
@@ -268,7 +276,7 @@ class Prompter:
                     if self.phone is not None:
                         question = self.phone.ask(
                             self._phone_view(prompt_request),
-                            ["once", "hour"] if hour_allowed else ["once"],
+                            ["once", "grant"] if grant_allowed else ["once"],
                             deadline,
                         )
                         # Before the push: its failure is shown only for the
@@ -290,7 +298,7 @@ class Prompter:
                         if key is _TIMEOUT:
                             # Or the phone has answered.
                             outcome = self._settle(question, "timeout")
-                            if script is not None and outcome in ("once", "hour"):
+                            if script is not None and outcome in ("once", "grant"):
                                 self._approved_scripts[script.path] = script.digest
                             return outcome
                         if key is None:
@@ -321,20 +329,20 @@ class Prompter:
                             continue
                         problem = None
                         wrong_pin = False
-                        if question is not None and key in ("y", "h"):
+                        if question is not None and key in ("y", "m"):
                             problem = f"{self.phone.allow_text()}. Here you can only deny."
                         elif key == "y" and choice != "once":
                             choice = "once"
                             once_chosen = True
                         elif key == "y":
                             problem = "Already chosen."
-                        elif key == "h" and not hour_allowed:
-                            problem = "h is not available here."
-                        elif key == "h" and once_chosen:
-                            problem = "h is not available after y."
-                        elif key == "h" and choice != "hour":
-                            choice = "hour"
-                        elif key == "h":
+                        elif key == "m" and not grant_allowed:
+                            problem = "m is not available here."
+                        elif key == "m" and once_chosen:
+                            problem = "m is not available after y."
+                        elif key == "m" and choice != "grant":
+                            choice = "grant"
+                        elif key == "m":
                             problem = "Already chosen."
                         elif choice is None and not candidate.isascii():
                             problem = "Wrong key: check the keyboard layout."
@@ -356,7 +364,7 @@ class Prompter:
                                 return "bad_pin"
                             wrong_pin = True
                             left = MAX_PIN_ATTEMPTS - attempts
-                            problem = f"Wrong PIN ({left} attempts left)."
+                            problem = f"Wrong PIN ({attempts_left(left)})."
                         if problem is None:
                             self._write_answer(candidate.strip())
                         elif not wrong_pin:
@@ -365,12 +373,13 @@ class Prompter:
                                 continue
                         line = "\n"
                         if problem:
-                            shown = paint_keys(problem, ("h", "y"), self._color, _YELLOW)
+                            shown = paint_keys(problem, ("m", "y"), self._color, _YELLOW)
                             line += f"  {shown}\n"
                         if choice is None:
-                            line += DECISION_TEXT
+                            self._answer_line = DECISION_TEXT
                         else:
-                            line += f"  {self._pin_prompt(choice)}"
+                            self._answer_line = f"  {self._pin_prompt(choice)}"
+                        line += self._answer_line
                         self._write_answer(line)
                 finally:
                     device = None if question is None else question.device
@@ -379,7 +388,8 @@ class Prompter:
                     with self._display_lock:
                         self._question = None
                         if outcome is not None:
-                            self._write_outcome(outcome, device)
+                            stamp = self._asked.get(request_number, "")
+                            self._write_outcome(outcome, device, stamp)
                             if outcome == "bad_pin" and self.locked:
                                 self._write_locked_notice()
                         set_title(self.output, IDLE_TITLE)
@@ -406,6 +416,20 @@ class Prompter:
 
     def _pin_prompt(self, choice):
         return paint_keys(_PIN_PROMPTS[choice], ("n",), self._color)
+
+    def _show_time_left(self, seconds):
+        """Rewrite the row of the cursor with the time left to answer.
+
+        Only this row: the question above it is never written over.
+        """
+        if not self.output.isatty() or os.environ.get("TERM") == "dumb":
+            return
+        if self._width() < _COUNTDOWN_WIDTH:
+            return
+        left = math.ceil(seconds)
+        clock = self._paint(f"{left // 60}:{left % 60:02}", _DIM)
+        self.output.write(f"\r  {clock} {self._answer_line.lstrip()}\x1b[K")
+        self.output.flush()
 
     def _write_answer(self, text):
         with self._display_lock:
@@ -472,14 +496,14 @@ class Prompter:
         return True
 
     def notify_granted(self, request):
-        """Show one dim line for a run approved by an existing hour grant."""
+        """Show one dim line for a run approved by an existing 15-minute grant."""
         stamp = datetime.now().strftime("%H:%M:%S")
         names = ", ".join(
             self._safe_text(name)
             for name in (*request["env"], *request.get("pass_env", {}))
         )
         argv = self._safe_text(shlex.join(request["argv"]))
-        line = f"{stamp} auto-allowed (1h grant) [{names}]: {argv}"
+        line = f"{stamp} auto-allowed (15 min grant) [{names}]: {argv}"
         self._submit_display(("grant", line))
 
     def status(self, symbol, text, code, urgent=False):
@@ -568,13 +592,16 @@ class Prompter:
                     self._interaction_active = False
                     self._flush_pending_display()
 
-    def _write_outcome(self, outcome, device=None):
+    def _write_outcome(self, outcome, device=None, stamp=""):
         # Echo is off, so the owner's Enter did not move to a new line.
         text, code = _OUTCOMES[outcome]
         mark, text = text.split(" ", 1)
         if device:
             text += f" on {device}"
         line = status_line(mark, text, code, self._color)
+        if stamp:
+            # A later line about this request names it by this time.
+            line += "  " + self._paint(stamp, _DIM)
         self.output.write(f"\n  {line}\n")
         self.output.flush()
 
@@ -858,22 +885,22 @@ class Prompter:
         return "".join(reversed(taken))
 
     @staticmethod
-    def _hour_offered(request):
-        return request.get("hour_allowed", True) and not request.get("once_only")
+    def _grant_offered(request):
+        return request.get("grant_allowed", True) and not request.get("once_only")
 
     @staticmethod
     def _script_flags(request):
-        """Return what is unusual about the script, or why there is no hour."""
+        """Return what is unusual about the script, or why there is no grant."""
         script = request.get("script")
-        # For root there is no hour choice at all, so it is not mentioned.
-        no_hour = "" if request.get("root") else " - 1 hour is not offered"
-        known = request.get("code_known", request.get("hour_allowed", True))
+        # For root there is no grant choice at all, so it is not mentioned.
+        no_grant = "" if request.get("root") else ", so no 15 minutes"
+        known = request.get("code_known", request.get("grant_allowed", True))
         flags = []
         if script is not None and request.get("script_changed"):
             flags.append("CHANGED since last allowed")
         if not known:
-            what = "not identified or too large" if script is None else "may run other code"
-            flags.append(what + no_hour)
+            what = "code cannot be checked" if script is None else "may run other code"
+            flags.append(what + no_grant)
         return flags
 
     def _script_lines(self, request):
@@ -965,6 +992,62 @@ class Prompter:
             return [f"  {text}", *lines]
         return [f"  {text}  {lines[0]}", *lines[1:]]
 
+    @classmethod
+    def phone_title(cls, agent, place, why):
+        """Return who wants to do what, for the text of a notification."""
+        agent = cls._safe_text(agent or "An agent")
+        place = f" [{cls._safe_text(place)}]" if place else ""
+        return f"{agent}{place} wants to {cls._safe_text(why)}"[:_MAX_PHONE_TITLE]
+
+    @classmethod
+    def _phone_question(cls, request):
+        """Return the question that the buttons answer, in three parts.
+
+        It says what the broker has checked: who gets what. The agent writes
+        its reason itself, so that comes below.
+        """
+        agent = cls._safe_text(request.get("agent") or "an agent")
+        if len(agent) > _MAX_PHONE_AGENT:
+            # A long name must not push the secret out of sight.
+            agent = agent[: _MAX_PHONE_AGENT - 3] + "..."
+        references = cls._references(request)
+        root = bool(request.get("root"))
+        if not references:
+            return f"Let {agent}", "run this as root", "?"
+        subject = references[0]
+        if len(references) > 1:
+            subject = f"{len(references)} secrets"
+        return f"Let {agent} use", subject, " as root?" if root else "?"
+
+    @classmethod
+    def _references(cls, request):
+        return [cls._safe_text(item) for item in dict.fromkeys(request["env"].values())]
+
+    @classmethod
+    def _phone_heading(cls, request):
+        """Return the same question as one line, for the title of a notification."""
+        lead, subject, _ = cls._phone_question(request)
+        references = cls._references(request)
+        end = "?"
+        if not references:
+            subject = "run AS ROOT: " + cls._safe_command_text(shlex.join(request["argv"]))
+        elif request.get("root"):
+            end = " AS ROOT?"
+        if len(references) > 1:
+            subject += ": " + ", ".join(references)
+        room = _MAX_PHONE_TITLE - len(lead) - 1 - len(end)
+        if len(subject) > room:
+            subject = subject[: room - 3] + "..."
+        return f"{lead} {subject}{end}"
+
+    @classmethod
+    def _phone_reason(cls, request):
+        """Return the agent's own words in quotes, then the project."""
+        # A quote inside must not look like the end of these words.
+        reason = '"' + cls._safe_text(request["why"]).replace('"', "'") + '"'
+        place = cls._safe_text(request.get("place") or "")
+        return f"{reason} - {place}" if place else reason
+
     def _phone_view(self, request):
         """Return the same question as plain data for the phone page.
 
@@ -972,40 +1055,41 @@ class Prompter:
         shows every row in full, above the buttons.
         """
         safe = self._safe_text
-        agent = safe(request.get("agent") or "An agent")
-        place = safe(request.get("place") or "")
-        action = f"wants to {safe(request['why'])}"
         command = self._safe_command_text(shlex.join(request["argv"]))
-        main = [["Command", command, "mono"]]
-        flags = self._script_flags(request)
-        if flags:
-            main.append(["Script", ", ".join(flags), "warn"])
+        # What is unusual comes first: the command alone looks like any other.
+        flags = [f"Script {flag}" for flag in self._script_flags(request)]
         if request.get("warning"):
-            main.append(["Warning", safe(request["warning"]), "warn"])
-        for reference in request["env"].values():
-            main.append(["Secret", safe(reference), "mono secret"])
-        for name, value in self._unusual_env(request).items():
-            main.append(["Env", f"{safe(name)}={safe(value)}", "mono warn"])
+            flags.append(safe(request["warning"][:1].upper() + request["warning"][1:]))
+        env = self._unusual_env(request)
+        root = bool(request.get("root"))
+        main = [["Danger", "RUNS AS ROOT", "danger"]] if root else []
+        flags += [f"Sets {safe(name)}={safe(value)}" for name, value in env.items()]
+        main += [["Warning", flag, "warn"] for flag in flags]
+        main.append(["Command", command, "mono"])
+        references = self._references(request)
+        if len(references) > 1:  # A single one is in the question.
+            main += [["Secret", reference, "mono secret"] for reference in references]
 
         parent = request["parent_cmdline"]
         if not isinstance(parent, str):
             parent = shlex.join(parent)
         details = [
-            ["Parent", safe(parent)[:_MAX_PHONE_FIELD], "mono"],
+            ["Started by", safe(parent)[:_MAX_PHONE_FIELD], "mono"],
             ["Directory", safe(request["cwd"]), "mono"],
             ["Executable", safe(request["exe"]), "mono"],
         ]
         for name, reference in request["env"].items():
-            details.append(["Variable", f"{safe(name)} = {safe(reference)}", "mono"])
+            details.append(["Secret", f"{safe(name)} = {safe(reference)}", "mono"])
         for name, value in request.get("pass_env", {}).items():
-            details.append(["Env", f"{safe(name)}={safe(value)}", "mono"])
-        title = f"{agent} [{place}] {action}" if place else f"{agent} {action}"
+            details.append(["Variable", f"{safe(name)}={safe(value)}", "mono"])
         view = {
-            "title": title[:_MAX_PHONE_TITLE],
-            "agent": agent,
-            "place": place,
-            "action": action,
-            "root": bool(request.get("root")),
+            "title": self._phone_heading(request),
+            "text": ("RUNS AS ROOT. " if root else "") + self._phone_reason(request),
+            "question": self._phone_question(request),
+            "reason": self._phone_reason(request),
+            "root": root,
+            # Allowed with a plain button and not from the notification.
+            "careful": root or bool(flags),
             "main": main,
             "details": details,
             "script": "",
@@ -1062,6 +1146,7 @@ class Prompter:
                 if now >= blink[0]:
                     with self._display_lock:
                         set_title(self.output, QUESTION_TITLES[blink[1] % 2])
+                        self._show_time_left(remaining)
                     blink[0] = now + _BLINK_SECONDS
                     blink[1] += 1
                 remaining = min(remaining, blink[0] - now)
@@ -1145,8 +1230,8 @@ class Prompter:
         """
         header = ["", *self._header_lines(request)]
         choices = _CHOICES
-        if self._hour_offered(request):
-            choices += (_HOUR_CHOICE,)
+        if self._grant_offered(request):
+            choices += (_GRANT_CHOICE,)
         choices += (_VIEW_CHOICE,)
         if self.phone is None:
             answer = ["", *self._choice_lines(choices), DECISION_TEXT]
@@ -1158,7 +1243,7 @@ class Prompter:
             self._secret_lines(request),
             self._env_lines(
                 self._unusual_env(request),
-                lambda label, text: self._field(label, text, _YELLOW),
+                self._unusual,
             ),
         ]
         fields = [line for block in blocks for line in block]
@@ -1170,7 +1255,7 @@ class Prompter:
         return "\n".join([*header, *fields, *answer])
 
     def _header_lines(self, request):
-        """Say who wants to do what; the time is on the right.
+        """Say who wants to do what.
 
         Later rows are indented more than the labels below: the reason is the
         agent's text and must not look like a field of the question.
@@ -1183,7 +1268,7 @@ class Prompter:
             self._asked[number] = stamp
             while len(self._asked) > _MAX_ASKED:
                 del self._asked[next(iter(self._asked))]
-        first_room = width - 2 - len(stamp) - 2
+        first_room = width - 2
         place = self._safe_text(request.get("place") or "")
         # The place is chosen by the agent and must not imitate the rest.
         place = place.replace("[", "(").replace("]", ")")
@@ -1222,10 +1307,8 @@ class Prompter:
             ]
         if rows[0]:
             painted += f" {rows[0]}"
-            used += 1 + self._display_width(rows[0])
-        gap = " " * max(width - 2 - used - len(stamp), 1)
         return [
-            f"  {painted}{gap}{self._paint(stamp, _DIM)}",
+            f"  {painted}",
             *(f"    {row}" for row in rows[1:]),
             "",
         ]
@@ -1234,7 +1317,7 @@ class Prompter:
         """The command and what is unusual about it."""
         lines = []
         if request.get("root"):
-            lines.append(self._field("User", "RUNS AS ROOT", _RED))
+            lines.append(self._field("User", "RUNS AS ROOT", f"{_BOLD};{_RED}"))
         command = self._safe_command_text(shlex.join(request["argv"]))
         field = self._command_field(command)
         lines.append(field)
@@ -1245,18 +1328,21 @@ class Prompter:
             lines.append(self._field("", size, _DIM))
         flags = self._script_flags(request)
         if flags:
-            lines.append(self._field("Script", ", ".join(flags), _YELLOW))
+            lines.append(self._unusual("Script", ", ".join(flags)))
         if request.get("warning"):
-            lines.append(
-                self._field("Warning", self._safe_text(request["warning"]), _YELLOW)
-            )
+            lines.append(self._unusual("Warning", self._safe_text(request["warning"])))
         return lines
+
+    def _unusual(self, label, text):
+        """A field with a mark: yellow text is lost on a light background."""
+        line = self._field(label, f"! {text}")
+        return line.replace("! ", self._paint("!", _YELLOW) + " ", 1)
 
     def _secret_lines(self, request):
         lines = []
         label = "Secrets" if len(request["env"]) > 1 else "Secret"
         for reference in request["env"].values():
-            lines.append(self._field(label, self._safe_text(reference), _SOFT_YELLOW))
+            lines.append(self._field(label, self._safe_text(reference)))
             label = ""
         return lines
 
@@ -1302,7 +1388,7 @@ class Prompter:
             names = self._safe_text(", ".join(request["once_only"]))
             lines.append(
                 self._detail(
-                    "", f"tagged keepassbro-once, 1 hour is not offered: {names}"
+                    "", f"tagged keepassbro-once, 15 minutes are not offered: {names}"
                 )
             )
         lines += self._env_lines(request.get("pass_env", {}), self._detail)

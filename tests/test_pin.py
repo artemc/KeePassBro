@@ -115,14 +115,14 @@ class PinPromptTests(unittest.TestCase):
     def test_choice_key_then_pin(self):
         self.assertEqual(self._ask("y", _PIN + "\n"), "once")
         self.terminal.wait("y\r\n  PIN to allow once")
-        self.assertEqual(self._ask("h", _PIN + "\n"), "hour")
-        self.terminal.wait("h\r\n  PIN to allow for 1 HOUR")
+        self.assertEqual(self._ask("m", _PIN + "\n"), "grant")
+        self.terminal.wait("m\r\n  PIN to allow for 15 min")
         self.assertEqual(self._ask("n"), "deny")
         self.assertEqual(self._ask("y", "n\n"), "deny")
 
     def test_choice_and_pin_typed_without_a_pause(self):
         self.assertEqual(self._ask("y" + _PIN + "\n"), "once")
-        self.assertEqual(self._ask("h\n" + _PIN + "\n"), "hour")
+        self.assertEqual(self._ask("m\n" + _PIN + "\n"), "grant")
         self.assertNotIn(_PIN, self.terminal.screen)
 
     def test_choice_in_another_layout_is_refused(self):
@@ -135,8 +135,8 @@ class PinPromptTests(unittest.TestCase):
     def test_capital_choice_is_accepted_and_shown_as_typed(self):
         self.assertEqual(self._ask("Y", _PIN + "\n"), "once")
         self.terminal.wait("Y\r\n  PIN to allow once")
-        self.assertEqual(self._ask("H", "N\n"), "deny")
-        self.terminal.wait("H\r\n  PIN to allow for 1 HOUR")
+        self.assertEqual(self._ask("M", "N\n"), "deny")
+        self.terminal.wait("M\r\n  PIN to allow for 15 min")
 
     def test_pin_in_another_layout_is_not_an_attempt(self):
         typed = "\u0444\u044b\u0432\u0430\u043f\n"
@@ -150,12 +150,12 @@ class PinPromptTests(unittest.TestCase):
         self.assertEqual(self._ask("y", "junk\x15" + _PIN + "\n"), "once")
 
     def test_inserted_hour_choice_is_replaced_and_never_added(self):
-        # The agent types h before the owner, who answers y and the PIN.
-        self.assertEqual(self._ask("h", "y\n", _PIN + "\n"), "once")
-        self.assertEqual(self._ask("h", "y" + _PIN + "\n", "n\n"), "deny")
-        # The agent types h after the owner has chosen y.
-        self.assertEqual(self._ask("y", "h\n", _PIN + "\n"), "once")
-        self.terminal.wait("h is not available after y")
+        # The agent types m before the owner, who answers y and the PIN.
+        self.assertEqual(self._ask("m", "y\n", _PIN + "\n"), "once")
+        self.assertEqual(self._ask("m", "y" + _PIN + "\n", "n\n"), "deny")
+        # The agent types m after the owner has chosen y.
+        self.assertEqual(self._ask("y", "m\n", _PIN + "\n"), "once")
+        self.terminal.wait("m is not available after y")
 
     def test_wrong_keys_give_no_attempt_and_few_hints(self):
         self.assertEqual(
@@ -191,6 +191,22 @@ class PinPromptTests(unittest.TestCase):
         self.assertTrue(self.terminal.screen[last:].startswith("\x1b]0;KeePassBro\x1b"))
         self.assertEqual(self.terminal.screen.count("\a"), 1)
 
+    def test_time_left_is_rewritten_only_on_the_row_of_the_cursor(self):
+        self.prompter.timeout = 90
+        with patch.dict(os.environ, {"TERM": "xterm", "COLUMNS": "80"}):
+            with patch("keepassbro.prompt._BLINK_SECONDS", 0.3):
+                self.assertEqual(self._ask("y", _PIN + "\n"), "once")
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", self.terminal.screen)
+        self.assertRegex(plain, r"\r  1:(30|2\d) > \x1b\[K")
+        self.assertRegex(plain, r"\r  1:(30|2\d) PIN to allow once \(n: deny\): \x1b\[K")
+        # The cursor never moves up, where the question is.
+        self.assertNotRegex(self.terminal.screen, r"\x1b\[\d*[AFHf]")
+
+    def test_time_left_is_not_shown_where_the_row_could_wrap(self):
+        with patch.dict(os.environ, {"TERM": "xterm", "COLUMNS": "50"}):
+            self.assertEqual(self._ask("n"), "deny")
+        self.assertNotIn("\r  ", self.terminal.screen)
+
     def test_blinking_does_not_extend_the_timeout(self):
         self.prompter.timeout = 0.3
         started = time.monotonic()
@@ -218,7 +234,7 @@ class PinPromptTests(unittest.TestCase):
 
     def test_choice_without_pin_never_approves(self):
         self.assertEqual(self._ask("y", "aaaa\n", "bbbb\n", "cccc\n"), "bad_pin")
-        self.terminal.wait("\u2717 wrong PIN - denied")
+        self.terminal.wait("\u2717 Wrong PIN - denied")
 
     def test_prompter_without_pin_cannot_approve(self):
         self.prompter = Prompter(self.terminal.input, self.terminal.output, timeout=20)
@@ -226,7 +242,7 @@ class PinPromptTests(unittest.TestCase):
 
     def test_typed_lines_are_not_echoed(self):
         self.assertEqual(self._ask("zzz-typo\n", "y", "bad-typo\n", _PIN + "\n"), "once")
-        self.terminal.wait("allowed once")
+        self.terminal.wait("Allowed once")
         self.assertNotIn(_PIN, self.terminal.screen)
         self.assertNotIn("zz", self.terminal.screen)
         self.assertNotIn("bad-typo", self.terminal.screen)
@@ -381,7 +397,7 @@ class FollowUpPauseTests(unittest.TestCase):
             started = time.monotonic()
             self.assertEqual(self.prompter.ask(_REQUEST), "timeout")
             self.assertGreaterEqual(time.monotonic() - started, 1.0)
-        self.terminal.wait("timed out", 2)
+        self.terminal.wait("No answer", 2)
 
     def test_first_and_late_questions_are_not_delayed(self):
         self.prompter.timeout = 0.01
@@ -546,8 +562,8 @@ class LockedBrokerTests(unittest.TestCase):
             self.assertNotIn("h0000", text)
 
     def test_locked_run_is_denied_without_question_even_with_a_grant(self):
-        self.assertEqual(self._run("h" + _PIN)["decision"], "hour")
-        self.assertEqual(self._run()["decision"], "hour")
+        self.assertEqual(self._run("m" + _PIN)["decision"], "grant")
+        self.assertEqual(self._run()["decision"], "grant")
         granted = dict(self.request)
         self.request["why"] = "other command"
         self.request["argv"] = ["/bin/false"]
@@ -565,11 +581,11 @@ class LockedBrokerTests(unittest.TestCase):
         self.assertIn("type u to unlock", self.output.getvalue())
 
         self._type_password(_PASSWORD)
-        self.assertEqual(self._run()["decision"], "hour")
+        self.assertEqual(self._run()["decision"], "grant")
         self.assertEqual(len(self.runs), 3)
 
     def test_lock_between_approval_and_start_stops_the_command(self):
-        self._run("h" + _PIN)
+        self._run("m" + _PIN)
         notify = self.prompter.notify_granted
 
         def lock_after_check(request):
@@ -603,7 +619,7 @@ class LockedBrokerTests(unittest.TestCase):
 
     def test_unlock_failure_to_open_the_database_keeps_the_lock(self):
         self._lock()
-        with patch("keepassbro.cli._open_vault", side_effect=OSError):
+        with patch("keepassbro.vault.open_vault", side_effect=OSError):
             self._type_password(_PASSWORD)
         self.assertTrue(self.prompter.locked)
         self.assertIn("could not be checked", self.output.getvalue())

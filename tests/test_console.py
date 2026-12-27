@@ -89,7 +89,7 @@ class ConsoleTests(unittest.TestCase):
             {"decision": "deny", "exit": None, "granted": True, "argv": ["f"], "locked": True, "ts": "2026-09-27T10:01:30-04:00"},
             {"decision": "once", "exit": None, "granted": False, "argv": ["b"], "ts": "2026-09-27T10:02:00-04:00"},
             {"decision": "once", "exit": 0, "granted": False, "argv": ["b"], "ts": "2026-09-27T10:02:01-04:00"},
-            {"decision": "hour", "exit": 3, "granted": True, "argv": ["c\x1b"], "ts": "2026-09-27T10:03:00-04:00"},
+            {"decision": "grant", "exit": 3, "granted": True, "argv": ["c\x1b"], "ts": "2026-09-27T10:03:00-04:00"},
         )
 
         self.console.handle("l")

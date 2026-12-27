@@ -1,6 +1,7 @@
 """Connect a phone or a computer: the owner's side, in the terminal."""
 
 from keepassbro import term
+from keepassbro.prompt import attempts_left
 
 _ATTEMPTS = 3
 
@@ -30,7 +31,7 @@ def confirm_device(phone, candidate, verify_password, read_password, say, color)
         left = _ATTEMPTS - attempt
         say(
             term.status_line(
-                "\u2717", f"Wrong master password ({left} attempts left)", term.RED, color
+                "\u2717", f"Wrong master password ({attempts_left(left)})", term.RED, color
             )
         )
     phone.refuse()

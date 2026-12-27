@@ -10,13 +10,13 @@ from keepassbro.prompt import LOCKED_TEXT, Prompter
 class PaintKeysTests(unittest.TestCase):
     def test_only_whole_keys_are_painted_and_the_text_is_kept(self):
         cases = (
-            ("To allow, press y or h, then type the PIN.", ("y", "h"), None,
-             "To allow, press \x1b[36my\x1b[0m or \x1b[36mh\x1b[0m, then type the PIN."),
+            ("To allow, press y or m, then type the PIN.", ("y", "m"), None,
+             "To allow, press \x1b[36my\x1b[0m or \x1b[36mm\x1b[0m, then type the PIN."),
             ("PIN to allow once (n: deny): ", ("n",), None,
              "PIN to allow once (\x1b[36mn\x1b[0m: deny): "),
             ("Type ? for commands, Ctrl+C to stop.", ("?", "Ctrl+C"), None,
              "Type \x1b[36m?\x1b[0m for commands, \x1b[36mCtrl+C\x1b[0m to stop."),
-            ("h is not here.", ("h",), "33", "\x1b[36mh\x1b[0m\x1b[33m is not here.\x1b[0m"),
+            ("m is not here.", ("m",), "33", "\x1b[36mm\x1b[0m\x1b[33m is not here.\x1b[0m"),
         )
         for text, keys, base, painted in cases:
             with self.subTest(text=text):
@@ -29,7 +29,7 @@ class PaintKeysTests(unittest.TestCase):
         request = {"agent": "Claude", "place": "shop/fix-refunds", "why": "go", "env": {"A": "b/c"}}
         self.assertTrue(
             prompter._header_lines(request)[0].startswith(
-                "  Claude [\x1b[1mshop/fix-refunds\x1b[0m] wants to go  "
+                "  Claude [\x1b[1mshop/fix-refunds\x1b[0m] wants to go"
             )
         )
 

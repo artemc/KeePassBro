@@ -54,6 +54,23 @@ def harden_process():
         raise RuntimeError(f"cannot disable core dumps: {error}") from None
 
 
+def check_tracer():
+    """Raise if a debugger is attached to this process."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as status_file:
+            tracer_line = next(
+                line for line in status_file if line.startswith("TracerPid:")
+            )
+        tracer_pid = int(tracer_line.split()[1])
+    except (OSError, StopIteration, ValueError, IndexError):
+        raise RuntimeError(
+            "cannot verify process tracer; broker not started; "
+            "run it outside a restricted sandbox"
+        ) from None
+    if tracer_pid != 0:
+        raise RuntimeError("a debugger is attached to the broker - not started")
+
+
 def set_parent_death_signal(signum):
     """Ask the kernel to signal this process when its parent exits."""
     try:

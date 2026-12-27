@@ -197,7 +197,7 @@ class AgentTerminalCase(unittest.TestCase):
         return thread, responses
 
     def _answer(self, count, text):
-        # The hour choice is absent for some commands.
+        # The grant choice is absent for some commands.
         self.terminal.wait(ANSWERS, count)
         time.sleep(0.05)
         self.terminal.type(text)

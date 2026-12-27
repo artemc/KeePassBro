@@ -1,65 +1,78 @@
 """The phone page: static files served by ``keepassbro.phone``."""
 
+import math
 import struct
 import zlib
 
 _HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#14171c"><title>KeePassBro</title>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#14171c" media="(prefers-color-scheme:dark)">
+<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme:light)"><title>KeePassBro</title>
 <link rel="manifest" href="manifest.json"><link rel="icon" href="icon192.png">
 <link rel="apple-touch-icon" href="icon192.png"><link rel="stylesheet" href="style.css">
 </head><body>
-<main id="home" hidden><h1 id="hello"></h1><p id="code" hidden></p><p id="hint"></p></main>
+<main id="home" hidden><h1 id="hello"></h1><p id="code" hidden></p><p id="hint"></p><p id="command" hidden></p></main>
 <main id="ask" hidden>
-<h1><span id="left"></span><span id="agent"></span><span id="place"></span> <span id="action"></span></h1>
-<p id="root" hidden>RUNS AS ROOT</p>
+<span id="left" title="Time left to answer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4.5l3 2M9.5 2h5M12 2v3M12 21.5a8.25 8.25 0 1 0 0-16.5a8.25 8.25 0 0 0 0 16.5z"/></svg><span id="time" role="timer"></span></span><h1 tabindex="-1"><span id="lead"></span> <span id="subject"></span></h1><p id="reason"></p>
 <dl id="main"></dl>
 <details><summary>Details</summary><dl id="more"></dl><pre id="script" hidden></pre></details>
 </main>
-<p id="final" role="status" hidden></p>
+<p id="final" role="status" tabindex="-1" hidden></p>
 <p id="note" role="alert"></p>
 <div class="go" id="homego" hidden><button class="main" id="connect">Connect</button></div>
 <div class="go" id="askgo" hidden>
 <button class="main" data-choice="once">Allow once</button>
-<button data-choice="hour">Allow for 1 hour</button>
+<button data-choice="grant">Allow this command for 15 min</button>
 <button id="deny">Deny</button></div>
 <script src="app.js"></script></body></html>
 """
 
 _CSS = """
+:root{color-scheme:light dark;--back:#f6f7f9;--text:#1a1d22;--dim:#5a626d;--line:#868e99;--fill:#e4e7eb;
+--secret:#855800;--warn:#a84300;--danger:#b3261e;--done:#1f7a45;--focus:#0b6e84}
+@media(prefers-color-scheme:dark){:root{--back:#14171c;--text:#e8eaed;--dim:#b0b6be;--line:#6b737f;--fill:#2a3038;
+--secret:#e0b055;--warn:#ffa366;--danger:#ff8f85;--done:#6fcf97;--focus:#62b8c9}}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0 auto;max-width:520px;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;
-background:#14171c;color:#e8eaed;font:17px/1.45 system-ui,sans-serif;
-padding:max(24px,env(safe-area-inset-top)) 20px max(24px,env(safe-area-inset-bottom))}
+background:var(--back);color:var(--text);font:17px/1.45 system-ui,sans-serif;
+padding:max(24px,env(safe-area-inset-top)) 20px 0}
 h1{font-size:22px;font-weight:400;line-height:1.3;margin:0 0 24px;overflow-wrap:anywhere}
-#place{font-weight:700}#action{display:block}
-#left{float:right;margin-left:12px;color:#9aa0a8;font-size:17px;font-variant-numeric:tabular-nums}
-#root{color:#ff8f85;font-weight:700;margin:0 0 18px}
+#ask h1{margin-bottom:8px}#subject{display:block;font-weight:700}
+#reason{color:var(--dim);margin:0 0 24px;overflow-wrap:anywhere}
+h1:focus,#final:focus{outline:0}
+#left{float:right;margin-left:12px;line-height:29px;color:var(--dim);font-size:17px;font-variant-numeric:tabular-nums}
+#left svg{width:18px;height:18px;vertical-align:-3px;margin-right:5px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #main{display:grid;grid-template-columns:22px 1fr;column-gap:12px;align-items:start}
 #main dt,#main dd{grid-column:2}#main dt.icon{grid-column:1;padding-top:2px}
 .icon svg{display:block;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-dl{margin:0}dt{color:#9aa0a8;font-size:14px}dd{margin:0 0 18px;overflow-wrap:anywhere;white-space:pre-wrap}
-.mono,pre{font-family:ui-monospace,monospace;font-size:16px}
-.secret,.icon.secret{color:#e0b055}.warn{color:#f2d04b}
-summary{color:#9aa0a8;min-height:44px;padding-top:8px}
-pre{margin:0;font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap;border-left:2px solid #3d444e;padding-left:10px}
+dl{margin:0}dt{color:var(--dim);font-size:15px}dd{margin:0 0 14px;overflow-wrap:anywhere;white-space:pre-wrap}
+.mono,pre,#command{font-family:ui-monospace,monospace;font-size:16px}
+.icon.secret{color:var(--secret)}.warn{color:var(--warn)}.danger{color:var(--danger);font-weight:700}
+.icon.mono:not(.secret){color:var(--dim)}
+summary{color:var(--dim);min-height:44px;padding-top:8px}
+pre{margin:0 0 14px;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap;border-left:2px solid var(--line);padding-left:10px}
 #code{font-size:56px;font-weight:700;letter-spacing:.12em;margin:0 0 12px;font-variant-numeric:tabular-nums}
-#hint{color:#9aa0a8;margin:0}
-.go{margin-top:auto;display:grid;gap:12px;padding-top:24px}
-button{font:inherit;font-weight:600;min-height:54px;border-radius:12px;border:1px solid #3d444e;
-background:#232830;color:#e8eaed}
-button.main{background:#e8eaed;color:#14171c;border-color:#e8eaed}button:disabled{opacity:.5}
-button:focus-visible,summary:focus-visible{outline:3px solid #62b8c9;outline-offset:2px}
-#note{color:#ff8f85;margin:16px 0 0}#note:empty{display:none}
-#final{font-size:24px;margin:auto 0;text-align:center}
+#hint{color:var(--dim);margin:0}#command{margin:12px 0 0}
+.go{margin-top:auto;display:grid;gap:8px;position:sticky;bottom:0;background:var(--back);
+padding:16px 0 max(24px,env(safe-area-inset-bottom))}
+button{font:inherit;font-weight:600;min-height:56px;border-radius:16px;border:1px solid var(--line);
+background:none;color:var(--text)}
+button:active{opacity:.7}#deny{margin-top:12px;background:var(--fill)}
+button.main{background:var(--text);color:var(--back);border-color:var(--text)}button:disabled{opacity:.5}
+button:focus-visible,summary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+#note{color:var(--danger);margin:16px 0 0}#note:empty{display:none}
+#final{font-size:22px;margin:auto 0;text-align:center;white-space:pre-line}
+#final:before{content:"\\2713";display:block;font-size:56px;line-height:1.3;color:var(--done)}
+#final.no:before{content:"\\2715";color:var(--dim)}
 @media(min-width:600px){body{padding-top:15vh}.go{margin-top:0}}
 """
 
 _JS = """"use strict";
 const $ = id => document.getElementById(id);
-const FINAL = {allowed_once: "Allowed once", allowed_hour: "Allowed for 1 hour",
-  denied: "Denied", expired: "Request expired"};
+const FINAL = {allowed_once: "Allowed once", allowed_grant: "Allowed for 15 minutes",
+  denied: "Denied - nothing ran", expired: "Request expired"};
 const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent);
 let current = null, ends = 0, busy = false, holdUntil = 0, pushChecked = false, summoned = false;
 
@@ -82,12 +95,15 @@ const note = text => { $("note").textContent = text || ""; };
 
 function home(state) {
   const texts = {
+    locked: ["KeePassBro is locked", "On its computer, run:", "keepassbro unlock"],
     connected: ["Waiting for requests", PHONE ? "" : "Keep this window open: minimize it instead of closing."],
     pair: ["Get requests on this " + state.device, ""],
     confirm: ["Connecting this " + state.device, "Compare the code with the one in the terminal and confirm there."],
-    stranger: ["This " + state.device + " is not connected", "To connect it, type a and press Enter in the terminal of the broker."],
+    stranger: ["This " + state.device + " is not connected", state.command ? "To connect it, run on the computer with KeePassBro:" : "To connect it, type this letter and Enter in the terminal of KeePassBro:",
+      state.command || "a"],
   }[state.phase];
   $("hello").textContent = texts[0]; $("hint").textContent = texts[1];
+  $("command").hidden = !texts[2]; $("command").textContent = texts[2] || "";
   $("connect").textContent = "Connect this " + state.device;
   $("code").hidden = state.phase !== "confirm"; $("code").textContent = state.code || "";
   if (state.phase === "pair") show("home", "homego"); else show("home");
@@ -110,7 +126,8 @@ async function keepPush(key) {
 
 function finish(state) {
   current = null; note(); clearNotifications(); $("final").textContent = FINAL[state] || FINAL.expired;
-  show("final"); holdUntil = Date.now() + 3000;
+  $("final").className = state.startsWith("allowed") ? "" : "no";
+  show("final"); $("final").focus(); holdUntil = Date.now() + 3000;
 }
 // The answer given here: a window that a notification brought up has done its work.
 // On a computer Chrome gets no notifications for a site without open windows, so
@@ -129,7 +146,9 @@ async function clearNotifications() {
 // Drawn on a 24 x 24 grid. The name stays for screen readers and on hover.
 const ICONS = {
   Command: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9l3 3-3 3M13 15h4",
-  Secret: "M12 15.5a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0zM10.7 12.3L20 3M15.5 7.5l3 3M18 5l2.5 2.5"};
+  Secret: "M12 15.5a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0zM10.7 12.3L20 3M15.5 7.5l3 3M18 5l2.5 2.5",
+  Warning: "M12 4L2.5 20h19zM12 10v4.5M12 17.4v.1"};
+ICONS.Danger = ICONS.Warning;
 function icon(name, label, kind) {
   const space = "http://www.w3.org/2000/svg";
   const picture = document.createElementNS(space, "svg"), line = document.createElementNS(space, "path");
@@ -147,20 +166,25 @@ async function open_(id) {
   const request = await api("request/" + encodeURIComponent(id));
   if (current === id) return;
   if (request.state !== "waiting") return finish(request.state);
-  $("agent").textContent = request.agent; $("place").textContent = request.place ? " [" + request.place + "]" : "";
-  $("action").textContent = request.action; $("root").hidden = !request.root;
+  const [lead, subject, end] = request.question;
+  $("lead").textContent = lead; $("subject").textContent = subject + end; $("reason").textContent = request.reason;
+  document.querySelector("[data-choice=once]").textContent = request.root ? "Allow as root" : "Allow once";
+  document.querySelector("[data-choice=once]").className = request.careful ? "" : "main";
   for (const [list, rows] of [["main", request.main], ["more", request.details]]) {
     $(list).replaceChildren(); for (const row of rows) field($(list), ...row);
   }
   $("script").hidden = !request.script; $("script").textContent = request.script || "";
-  document.querySelector("details").open = false;
-  document.querySelector("[data-choice=hour]").hidden = !request.choices.includes("hour");
+  // A script to look at is not hidden behind one more tap.
+  document.querySelector("details").open = Boolean(request.careful && request.script);
+  document.querySelector("[data-choice=grant]").hidden = !request.choices.includes("grant");
   note(); current = id; ends = Date.now() + request.left * 1000; tick(); show("ask", "askgo"); scrollTo(0, 0);
+  // On the text and not on a button: a stray Enter must not allow.
+  document.querySelector("#ask h1").focus({preventScroll: true});
 }
 function tick() {
   if (!current) return;
   const left = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
-  $("left").textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+  $("time").textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
 }
 setInterval(tick, 500);
 
@@ -180,18 +204,20 @@ async function refresh() {
     }
   } catch (error) {
     if (!current) { show("home"); $("hello").textContent = "Cannot reach KeePassBro";
-      $("hint").textContent = "Check that the broker is running and that this device is at home or on the VPN.";
-      $("code").hidden = true; }
+      $("hint").textContent = "Is KeePassBro running? Is this device on your home network or VPN?";
+      $("code").hidden = $("command").hidden = true; }
   } finally { refreshing = false; }
 }
 setInterval(refresh, 2000);
 
 async function run(action) {
+  const was = document.activeElement;
   busy = true; note();
   for (const button of document.querySelectorAll("button")) button.disabled = true;
   try { await action(); }
   catch (error) { note(error.name === "NotAllowedError" ? "Not confirmed. Try again." : error.message); }
-  finally { busy = false; for (const button of document.querySelectorAll("button")) button.disabled = false; }
+  finally { busy = false; for (const button of document.querySelectorAll("button")) button.disabled = false;
+    if (was && was.offsetParent) was.focus(); }
 }
 
 $("connect").onclick = () => run(async () => {
@@ -246,7 +272,7 @@ navigator.serviceWorker.register("sw.js");
 const wanted = location.hash.slice(1);
 // An installed app opens as large as its last window: a request needs a small one.
 if (wanted && matchMedia("(display-mode: standalone)").matches)
-  resizeTo(Math.min(480, screen.availWidth), Math.min(720, screen.availHeight));
+  resizeTo(Math.min(480, screen.availWidth), Math.min(620, screen.availHeight));
 if (wanted) { history.replaceState(null, "", "./"); called(wanted); } else refresh();
 """
 
@@ -259,10 +285,12 @@ const STAYS_OPEN = !/Android|iPhone|iPad/.test(navigator.userAgent);
 const STAYS = !navigator.userAgent.includes("Macintosh");
 self.addEventListener("push", event => {
   const message = event.data.json();
-  event.waitUntil(self.registration.showNotification("KeePassBro", {
+  event.waitUntil(self.registration.showNotification(message.locked ? "KeePassBro is locked" : message.title, {
     body: message.text, tag: "request", renotify: true, icon: "icon192.png", badge: "badge.png",
-    requireInteraction: STAYS, vibrate: [200, 100, 200], data: message.id,
-    actions: [{action: "once", title: "Allow once"}, {action: "deny", title: "Deny"}]}));
+    requireInteraction: STAYS, vibrate: [200, 100, 200], data: message.id || "",
+    // What needs a careful look is allowed only on the page.
+    actions: message.locked ? [] : [...(message.quick === false ? [] : [{action: "once", title: "Allow once"}]),
+      {action: "deny", title: "Deny"}]}));
 });
 self.addEventListener("notificationclick", event => {
   event.notification.close();
@@ -276,17 +304,17 @@ self.addEventListener("notificationclick", event => {
     // A minimized window stays so: the request gets a window of its own.
     const page = (await clients.matchAll({type: "window"})).find(
       client => !STAYS_OPEN || client.visibilityState === "visible");
-    const address = "./#" + wanted;
+    const address = wanted ? "./#" + wanted : "./";
     if (!page) return clients.openWindow(address);
-    page.postMessage(wanted);
+    if (wanted) page.postMessage(wanted);
     try { await page.focus(); } catch { await clients.openWindow(address); }
   })());
 });
 const OFFLINE = `<!DOCTYPE html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>KeePassBro</title>
-<body bgcolor="#14171c" text="#e8eaed"><font face="sans-serif"><h2>Cannot reach KeePassBro</h2>
-<p>Check that the broker is running and that this device is at home or on the VPN.</p>
-<p><a href="./"><font color="#62b8c9">Try again</font></a></p></font></body></html>`;
+<meta name="color-scheme" content="light dark"><body><font face="sans-serif"><h2>Cannot reach KeePassBro</h2>
+<p>Is KeePassBro running? Is this device on your home network or VPN?</p>
+<p><a href="./">Try again</a></p></font></body></html>`;
 self.addEventListener("fetch", event => {
   if (event.request.mode !== "navigate") return;
   event.respondWith(fetch(event.request).then(
@@ -308,18 +336,20 @@ def _icon(size, badge=False):
     ``badge`` is the small mark in the status bar of Android, which uses only
     its transparency: a disc with a hole.
     """
-    if badge:
-        dark, gold, radius, kind = b"\0\0\0\0", b"\xff\xff\xff\xff", 0.24, 6
-    else:
-        dark, gold, radius, kind = b"\x14\x17\x1c", b"\xe0\xb0\x55", 0.1, 2
+    back, disc, limit = ((0, 0, 0, 0), (255,) * 4, 0.49) if badge else ((20, 23, 28), (224, 176, 85), 0.37)
     rows = bytearray()
     for row in range(size):
         rows += b"\0"
-        y = row / size - 0.5
+        y = (row + 0.5) / size - 0.5
         for column in range(size):
-            x = column / size - 0.5
-            hole = x * x + (y + 0.06) ** 2 < 0.011 or (abs(x) < 0.045 and 0 < y < 0.17)
-            rows += dark if hole or x * x + y * y > radius else gold
+            x = (column + 0.5) / size - 0.5
+            # Distances to the edges, negative inside; the last pixel is mixed.
+            slot = max(abs(x) - 0.045, y - 0.17, -y)
+            hole = min(math.hypot(x, y + 0.06) - 0.105, slot)
+            edge = max(math.hypot(x, y) - limit, -hole)
+            part = min(max(0.5 - edge * size, 0), 1)
+            rows += bytes(round(a + (b - a) * part) for a, b in zip(back, disc))
+    kind = 6 if badge else 2
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))

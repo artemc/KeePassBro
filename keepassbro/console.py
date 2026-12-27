@@ -16,7 +16,7 @@ _PASSWORD_SECONDS = 60
 _PAIRING_SECONDS = 180
 _HELP = (
     ("?", "show this help"),
-    ("g", "list active 1-hour grants"),
+    ("g", "list active 15-minute grants"),
     ("r", "revoke all grants"),
     ("l", f"show the last {_RECENT} decisions"),
     ("u", "unlock after wrong PINs (asks the master password)"),
@@ -27,7 +27,8 @@ _HELP = (
 _DECISIONS = {
     "deny": ("denied", term.RED),
     "once": ("once", term.GREEN),
-    "hour": ("1 hour", term.GREEN),
+    "grant": ("15 min", term.GREEN),
+    "hour": ("1 hour", term.GREEN),  # Written before 1.0.0.
 }
 
 
@@ -125,7 +126,7 @@ class Console:
                 f"{self._safe(shlex.join(argv))}"
             )
             self._say(
-                f"     {self._paint(', '.join(sorted(self._safe(f) for f in fields)), term.SOFT_YELLOW)}"
+                f"     {', '.join(sorted(self._safe(f) for f in fields))}"
             )
 
     def revoke(self):

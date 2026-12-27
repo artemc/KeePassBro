@@ -104,7 +104,7 @@ class IdentifyTests(_Directory):
         found, _known = self._identify("sh", "link.sh")
         self.assertEqual(found.path, os.fspath(path))
 
-    def test_interpreter_outside_the_system_directories_gets_no_hour(self):
+    def test_interpreter_outside_the_system_directories_gets_no_grant(self):
         path = self._write("x.sh", "echo x\n")
         (self.root / "harmless").symlink_to(shutil.which("bash"))
         (self.root / "bin").symlink_to("/usr/bin")
@@ -115,7 +115,7 @@ class IdentifyTests(_Directory):
         self.assertEqual((found.path, allowed), (os.fspath(path), True))
         self.assertEqual(self._identify("./harmless", "-c", "x"), (None, False))
 
-    def test_login_shell_name_gets_no_hour(self):
+    def test_login_shell_name_gets_no_grant(self):
         self._write("x.sh", "echo x\n")
         (self.root / "-d").mkdir()
         (self.root / "-d/bash").symlink_to(shutil.which("bash"))
@@ -293,7 +293,7 @@ class IdentifyTests(_Directory):
                 )[1]
                 self.assertEqual(hour, allowed)
 
-    def test_unreadable_executable_gets_no_hour(self):
+    def test_unreadable_executable_gets_no_grant(self):
         path = self._write("tool", "#!./evil\n", 0o111)
         self.assertEqual(
             script.identify(("./tool",), os.fspath(path), "/"), (None, False)
@@ -399,7 +399,7 @@ class ScriptQuestionTests(_Directory):
         self.assertEqual(self._ask(request, "n"), "deny")
         digest = hashlib.sha256(b"echo x\n").hexdigest()
         for text in (
-            "Script   CHANGED since last allowed\n",
+            "Script   ! CHANGED since last allowed\n",
             "v details",
         ):
             self.assertIn(text, self.owner.screen)
@@ -494,20 +494,20 @@ class ScriptQuestionTests(_Directory):
         self.assertEqual(self.owner._wrong_attempts, 0)
 
     def test_hour_is_refused_when_the_code_is_unknown(self):
-        request = self._request(hour_allowed=False)
+        request = self._request(grant_allowed=False)
         self.assertEqual(
-            self._ask(request, "h", "y" + _PIN), "once"
+            self._ask(request, "m", "y" + _PIN), "once"
         )
-        self.assertIn("1 hour is not offered", self.owner.screen)
-        self._ask(self._request("echo x\n", hour_allowed=False), "n")
-        self.assertIn("may run other code - 1 hour", self.owner.screen)
-        self.assertIn("h is not available here.\n  > ", self.owner.screen)
-        self.assertNotIn("h allow for 1 hour", self.owner.screen)
+        self.assertIn("code cannot be checked, so no 15 minutes", self.owner.screen)
+        self._ask(self._request("echo x\n", grant_allowed=False), "n")
+        self.assertIn("may run other code, so no 15", self.owner.screen)
+        self.assertIn("m is not available here.\n  > ", self.owner.screen)
+        self.assertNotIn("m allow for 15 min", self.owner.screen)
 
     def test_refused_hour_says_nothing_about_the_pin(self):
-        request = self._request(hour_allowed=False)
+        request = self._request(grant_allowed=False)
         with patch.object(Pin, "matches") as matches:
-            self._ask(request, "h", "h", "y", "h", "n")
+            self._ask(request, "m", "m", "y", "m", "n")
         matches.assert_not_called()
 
 
@@ -557,8 +557,8 @@ class ScriptBrokerTests(_Directory):
     def test_changed_body_asks_again_and_says_so(self):
         self._write("x.sh", "exit 0\n")
         argv = ("sh", "x.sh")
-        self.assertEqual(self._run(argv, "h" + _PIN)["decision"], "hour")
-        self.assertEqual(self._run(argv)["decision"], "hour")
+        self.assertEqual(self._run(argv, "m" + _PIN)["decision"], "grant")
+        self.assertEqual(self._run(argv)["decision"], "grant")
         self.assertNotIn("CHANGED", self.owner.screen)
 
         self._write("x.sh", "exit 3\n")
@@ -569,14 +569,14 @@ class ScriptBrokerTests(_Directory):
 
         # The first content is the changed one now, but its grant still holds.
         self._write("x.sh", "exit 0\n")
-        self.assertEqual(self._run(argv)["decision"], "hour")
+        self.assertEqual(self._run(argv)["decision"], "grant")
 
     def test_retargeted_symlink_needs_a_new_approval(self):
         first = self._write("a.sh", "exit 0\n")
         second = self._write("b.sh", "exit 0\n")
         link = self.root / "x.sh"
         link.symlink_to(first)
-        self.assertEqual(self._run(("sh", "x.sh"), "h" + _PIN)["decision"], "hour")
+        self.assertEqual(self._run(("sh", "x.sh"), "m" + _PIN)["decision"], "grant")
         link.unlink()
         link.symlink_to(second)
         self.assertEqual(self._run(("sh", "x.sh"), "n")["error"], "denied")
@@ -616,10 +616,10 @@ class ScriptBrokerTests(_Directory):
         self.assertEqual(response["error"], "executable_changed")
 
     def test_waiting_requests_are_limited(self):
-        self.assertEqual(self._run(("true",), "h" + _PIN)["decision"], "hour")
+        self.assertEqual(self._run(("true",), "m" + _PIN)["decision"], "grant")
         for _ in range(broker.MAX_WAITING_REQUESTS):
             self.assertTrue(self.broker._waiting.acquire(blocking=False))
-        self.assertEqual(self._run(("true",))["decision"], "hour")
+        self.assertEqual(self._run(("true",))["decision"], "grant")
         response = self._run(("false",))
         self.assertEqual(response["error"], "busy")
         self.assertIn("too many requests", response["message"])
@@ -640,13 +640,13 @@ class ScriptBrokerTests(_Directory):
         }
         with_secret = dict(request, env={"HOME": _REFERENCE}, pass_env={})
         for case in (request, with_secret):
-            self.owner.answers = ["h", "y" + _PIN]
+            self.owner.answers = ["m", "y" + _PIN]
             response = self.broker.handle(case, os.getpid(), [])
             self.assertEqual(response["decision"], "once")
 
-    def test_inline_code_gets_no_hour_grant(self):
+    def test_inline_code_gets_no_grant_grant(self):
         argv = ("sh", "-c", "exit 0")
-        self.assertEqual(self._run(argv, "h", "y" + _PIN)["decision"], "once")
+        self.assertEqual(self._run(argv, "m", "y" + _PIN)["decision"], "once")
         self.assertEqual(self._run(argv, "n")["error"], "denied")
 
     def test_audit_has_the_script_path_and_whole_hash(self):
