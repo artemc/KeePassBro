@@ -503,6 +503,13 @@ class AnswerTests(PhoneCase):
         self.ask(self.phone, failed=lambda question, name: failed.set())
         self.assertTrue(failed.wait(5))
 
+    def test_the_manifest_does_not_claim_the_whole_site(self):
+        # A relative "id" is resolved from the root of the site: every app on
+        # the host that has one is the same app to the browser.
+        manifest = json.loads(phone_page.FILES["/manifest.json"][1])
+        self.assertNotIn("id", manifest)
+        self.assertEqual(manifest["start_url"], "./")
+
     def test_page_files_and_malformed_calls(self):
         for prefix in ("", "/kpb"):
             for path, (kind, body) in phone_page.FILES.items():

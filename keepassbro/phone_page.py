@@ -323,7 +323,10 @@ self.addEventListener("fetch", event => {
 });
 """
 
-_MANIFEST = """{"name": "KeePassBro", "short_name": "KeePassBro", "id": "./", "start_url": "./",
+# No "id": a relative one is resolved from the root of the site, not from this
+# folder, so two apps on one host would replace each other. Without it the
+# browser takes start_url.
+_MANIFEST = """{"name": "KeePassBro", "short_name": "KeePassBro", "start_url": "./",
 "scope": "./", "display": "standalone", "background_color": "#14171c", "theme_color": "#14171c",
 "icons": [{"src": "icon192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
 {"src": "icon512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}
